@@ -5,15 +5,19 @@ int selfTest() {
   journal = directory.filePath("journal");
   static bool attached = true;
   static int current = 8;
+  static bool focusMac = false;
+  static int focusCalls = 0;
   static int pid = 123;
   ipc = [](QString cmd) -> QByteArray {
     if (cmd == "j/monitors") {
       QJsonArray rows{QJsonObject{{"name", "HDMI-A-1"},
                                   {"id", 0},
+                                  {"focused", !focusMac},
                                   {"activeWorkspace", QJsonObject{{"id", 8}}}}};
       if (attached)
         rows.append(QJsonObject{{"name", screenName},
                                 {"id", 2},
+                                {"focused", focusMac},
                                 {"activeWorkspace", QJsonObject{{"id", 11}}}});
       return QJsonDocument(rows).toJson();
     }
@@ -42,17 +46,30 @@ int selfTest() {
         return "bad workspace";
       return "ok";
     }
-    if (cmd.startsWith("/dispatch hl.dsp.focus"))
+    if (cmd.startsWith("/dispatch hl.dsp.focus")) {
+      ++focusCalls;
       return "ok";
+    }
     return "bad command";
   };
   current = 11;
+  if (Desktop().output != "HDMI-A-1")
+    return 20;
+  transfer("pick", "0xabc", Desktop().output, pid);
+  if (current != 8 || focusCalls != 1)
+    return 21;
+  transfer("remoteRestore");
+  if (current != 8)
+    return 22;
+  transfer("restore");
+  if (current != 11)
+    return 23;
   transfer("evacuate");
   if (current != 8 || !load(journal).isEmpty())
     return 17;
   attached = false;
   try {
-    transfer("remotePick", "0xabc", "", pid);
+    transfer("pick", "0xabc", screenName, pid);
     return 18;
   } catch (const QString &) {
   }
@@ -91,7 +108,11 @@ int selfTest() {
     if (current != 8)
       return 12;
   }
-  transfer("pick", "0xabc", "", pid);
+  focusMac = true;
+  transfer("pick", "0xabc", Desktop().output, pid);
+  if (focusCalls != 2)
+    return 24;
+  focusMac = false;
   transfer("disconnect");
   if (current != 11 || load(journal).isEmpty())
     return 2;

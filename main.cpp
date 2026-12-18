@@ -98,7 +98,7 @@ QString quote(QString value) {
 }
 struct Desktop {
   QJsonArray monitors = query("monitors"), clients = query("clients");
-  QString target, output;
+  QString output;
   int remoteId = -1;
   QMap<int, QString> names;
   QJsonObject active;
@@ -125,11 +125,8 @@ struct Desktop {
         output = name;
       if (name == screenName) {
         remoteId = id;
-        target = active.value(name).toString();
       }
     }
-    if (remoteId >= 0)
-      output = screenName;
   }
 };
 void save(const QJsonObject &data) {
@@ -145,12 +142,6 @@ void transfer(QString action, QString address = {}, QString destination = {},
   if (!lock.tryLock(500))
     throw QString("Перенос уже выполняется");
   Desktop desk;
-  if (action == "remotePick" || action == "group") {
-    if (desk.target.isEmpty())
-      throw QString("Экран MacBook отключён");
-    if (action == "remotePick")
-      action = "pick";
-  }
   QString targetMonitor;
   if (action == "drop") {
     for (QJsonValue w : query("workspaces"))
@@ -172,10 +163,11 @@ void transfer(QString action, QString address = {}, QString destination = {},
     }
     destination = desk.active.value(targetMonitor).toString();
   }
-  if (action == "monitor" || action == "all") {
+  if (action == "monitor" || action == "all" || action == "pick" ||
+      action == "group") {
     targetMonitor = destination;
     destination = desk.active.value(targetMonitor).toString();
-    if (destination.isEmpty() || (action == "monitor" && address.isEmpty()))
+    if (destination.isEmpty() || (action != "all" && address.isEmpty()))
       throw QString("Экран отключён или рабочий стол недоступен");
     if (action == "monitor")
       action = "drop";
@@ -213,7 +205,7 @@ void transfer(QString action, QString address = {}, QString destination = {},
     } else if (!address.isEmpty() && key != address)
       continue;
     auto selector = "window = " + quote("address:" + key);
-    auto dest = destination.isEmpty() ? desk.target : destination;
+    auto dest = destination;
     auto entry = records[key].toObject();
     bool same =
         entry["pid"] == c["pid"] && entry["initialClass"] == c["initialClass"];
@@ -228,15 +220,12 @@ void transfer(QString action, QString address = {}, QString destination = {},
         continue;
       }
       dest = entry["home"].toString();
-    } else if (action == "pick" && desk.remoteId < 0)
-      dest = origin;
+    }
     if (dest.isEmpty())
-      throw QString("Виртуальный экран недоступен");
-    const bool toMac = desk.remoteId >= 0 &&
-                       (targetMonitor.isEmpty() ? dest == desk.target
-                                                : targetMonitor == screenName);
+      throw QString("Целевой экран недоступен");
+    const bool toMac = targetMonitor == screenName;
     if (origin != dest) {
-      if (!restore && (action == "all" || action == "drop" || toMac)) {
+      if (!restore && action != "evacuate") {
         if (!same) {
           records[key] =
               QJsonObject{{"pid", c["pid"]},
@@ -502,7 +491,8 @@ int main(int argc, char **argv) {
       }
       if (mode == "--check") {
         Desktop d;
-        qInfo() << d.output << d.target << d.clients.size();
+        qInfo() << d.output << d.active.value(d.output).toString()
+                << d.clients.size();
         return 0;
       }
       return 2;
@@ -518,6 +508,7 @@ int main(int argc, char **argv) {
     bool remote = true;
     bool fullscreen = false;
     if (demo) {
+      output = "DP-1";
       active = {{"HDMI-A-1", "8"}, {"DP-1", "2"}, {"HEADLESS-MAC", "11"}};
       const QStringList apps{"firefox", "org.kde.dolphin", "kitty",  "code",
                              "steam",   "telegram",        "discord"};
@@ -619,6 +610,7 @@ int main(int argc, char **argv) {
     ctx->setContextProperty("demo", demo);
     ctx->setContextProperty("startCanvas", canvas);
     ctx->setContextProperty("remoteOutput", screenName);
+    ctx->setContextProperty("currentOutput", output);
     if (!demo)
       controller.listen();
     ctx->setContextProperty("displayMode", monitorMode());

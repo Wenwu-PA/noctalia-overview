@@ -18,7 +18,7 @@ Rectangle {
     readonly property bool overview: !canvas
     property var spaces: initialSpaces
     property string mode: displayMode
-    readonly property bool remote: !!active[remoteOutput]
+    readonly property bool remote: currentOutput === remoteOutput
     property string monitor
     property var enlarged: null
     property var cards: initialCards
@@ -38,7 +38,7 @@ Rectangle {
         if (demo) {
             if (action === "group") {
                 if (!demoHomes) demoHomes = cards
-                cards = cards.map(c => c.ws === client.ws ? Object.assign({},c,{monitorName: remoteOutput, ws: active[remoteOutput]}) : c)
+                cards = cards.map(c => c.ws === client.ws ? Object.assign({},c,{monitorName: currentOutput, ws: active[currentOutput]}) : c)
             } else if (action === "all") {
                 if (!demoHomes) demoHomes = cards
                 cards = cards.map(c => Object.assign({}, c, {monitorName: target, ws: active[target]}))
@@ -184,12 +184,12 @@ Rectangle {
     }
     function act(action, card, destination) {
         if (busy) return
+        if (action === "pick" || action === "group") destination = currentOutput
         if (action === "restore" || action === "group") {
-            batch(action, "", card)
+            batch(action, destination, card)
             return
         }
         if (demo) return
-        if (action === "pick" && remote) action = "remotePick"
         failure = backend.act(action, card?.address || "", destination || "", card?.pid || 0)
         if (!failure) dismiss()
     }
@@ -577,7 +577,7 @@ Rectangle {
                             if (tracking) return
                             if (mouse.button === Qt.MiddleButton) root.enlarged = card.client
                             else if (mouse.button === Qt.RightButton) root.showMenu(card.client)
-                            else root.act(remote && (mouse.modifiers & Qt.ShiftModifier) ? "group" : "pick",card.client)
+                            else root.act((mouse.modifiers & Qt.ShiftModifier) ? "group" : "pick",card.client)
                         }
                     }
 
@@ -623,12 +623,12 @@ Rectangle {
             }
         }
         MenuItem {
-            text: root.remote && windowMenu.client?.monitorName !== remoteOutput ? "Забрать на MacBook и открыть" : "Открыть"
+            text: "Открыть на " + root.label(currentOutput)
             onTriggered: root.act("pick", windowMenu.client)
         }
         MenuItem { text: "Увеличить"; onTriggered: root.enlarged = windowMenu.client }
         MenuItem { text: "Вернуть окно"; onTriggered: root.act("restore",windowMenu.client) }
-        MenuItem { enabled: remote; text: "Забрать окна стола на MacBook"; onTriggered: root.act("group",windowMenu.client) }
+        MenuItem { text: "Забрать окна стола на " + root.label(currentOutput); onTriggered: root.act("group",windowMenu.client) }
     }
     Rectangle {
         visible: !!root.moving && !root.canvas
