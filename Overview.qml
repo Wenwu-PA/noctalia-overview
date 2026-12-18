@@ -16,7 +16,6 @@ Rectangle {
     property bool canvas: startCanvas
     readonly property bool menuOpen: collectMenu.visible || modes.visible
     readonly property bool overview: !canvas
-    property var spaces: initialSpaces
     property string mode: displayMode
     readonly property bool remote: currentOutput === remoteOutput
     property string monitor
@@ -26,7 +25,6 @@ Rectangle {
     readonly property var outputs: Object.keys(active).sort()
     property var moving: null
     property var destination: null
-    property var hoveredOutput: null
     property var previousWindow: null
     property point cursor
     property bool busy: false
@@ -58,7 +56,6 @@ Rectangle {
             return
         }
         active = state.active
-        if (state.spaces) spaces = state.spaces
         if (state.mode) mode = state.mode
         cards = state.cards
         if (monitor && !active[monitor]) monitor = ""
@@ -97,32 +94,23 @@ Rectangle {
     }
     function track(position) {
         cursor = position
-        const output = hit(monitors, position)
-        if (output) hoveredOutput = output
-        destination = output || (hoveredOutput ? hit(workspaceTargets, position) : null)
-        if (hoveredOutput && !destination) {
-            const local = workspaceStrip.mapFromItem(root, position.x, position.y)
-            if (local.y > workspaceStrip.height + 16 || local.y < -60)
-                hoveredOutput = null
-        }
+        destination = hit(monitors, position)
     }
     function cancelMove() {
         floatingPreview.copyPreview(null)
         moving = null
         destination = null
-        hoveredOutput = null
     }
-    function moveWindow(client, kind, target) {
+    function moveWindow(client, output, restoreWorkspace = null) {
         failure = ""
         let result
         if (demo) {
             if (!demoHomes) demoHomes = cards
-            const ws = kind === "monitor" ? active[target] : target
-            const output = kind === "monitor" ? target : outputs.find(name => spaces[name]?.includes(ws))
+            const ws = restoreWorkspace || active[output]
             cards = cards.map(c => c.pid === client.pid ? Object.assign({}, c, {ws: ws, monitorName: output}) : c)
             result = cards.find(c => c.pid === client.pid)
         } else {
-            failure = backend.act(kind, client.address, target, client.pid)
+            failure = backend.act(restoreWorkspace ? "drop" : "monitor", client.address, restoreWorkspace || output, client.pid)
             const snapshot = backend.snapshot()
             if (snapshot.error) {
                 failure = failure || snapshot.error
@@ -319,7 +307,7 @@ Rectangle {
                                     model: root.outputs
                                     delegate: MenuItem {
                                         required property string modelData
-                                        text: root.label(modelData) + " · Стол " + root.active[modelData]
+                                        text: root.label(modelData)
                                         onTriggered: root.batch("all", modelData)
                                     }
                                     onObjectAdded: (index, item) => collectMenu.insertItem(index, item)
@@ -373,9 +361,8 @@ Rectangle {
                             id: outputButton
                             outputName: modelData
                             objectName: "monitor-" + modelData
-                            property string kind: "monitor"
                             text: root.label(modelData) + "  ·  Стол " + root.active[modelData]
-                            chosen: root.moving ? root.hoveredOutput === outputButton : root.monitor === modelData
+                            chosen: root.moving ? root.destination === outputButton : root.monitor === modelData
                             ToolTip.visible: hovered && !root.moving
                             ToolTip.text: "Перетащите окно сюда · Стол " + root.active[modelData]
                             onClicked: {
@@ -579,7 +566,7 @@ Rectangle {
                                 root.track(mapToItem(root, mouse.x, mouse.y))
                                 const target = root.destination
                                 const client = root.moving
-                                if (target) Qt.callLater(root.moveWindow, client, target.kind, target.modelData)
+                                if (target) Qt.callLater(root.moveWindow, client, target.modelData)
                                 root.cancelMove()
                             }
                             Qt.callLater(() => tracking = false)
@@ -598,41 +585,9 @@ Rectangle {
     }
     }
     Rectangle {
-        id: workspaceStrip
-        z: 8
-        visible: !!root.moving && !!root.hoveredOutput && workspaceTargets.count > 0
-        width: workspaceRow.width + 12
-        height: workspaceRow.height + 10
-        radius: height/2
-        color: root.panel
-        border.color: Qt.alpha(root.ink, 0.18)
-        scale: Math.min(1, (root.width-24)/width)
-        readonly property point anchor: root.hoveredOutput
-            ? root.hoveredOutput.mapToItem(root, root.hoveredOutput.width/2, root.hoveredOutput.height)
-            : Qt.point(0,0)
-        x: Math.max(12, Math.min(root.width-width-12, anchor.x-width/2))
-        y: anchor.y+7
-        Row {
-            id: workspaceRow
-            anchors.centerIn: parent
-            spacing: 4
-            Repeater {
-                id: workspaceTargets
-                model: root.hoveredOutput ? root.spaces[root.hoveredOutput.modelData] || [] : []
-                delegate: Pill {
-                    required property string modelData
-                    property string kind: "drop"
-                    objectName: "workspace-" + modelData
-                    text: /^\d+$/.test(modelData) ? "Стол " + modelData : modelData.replace(/^name:/, "")
-                    chosen: root.destination === this
-                }
-            }
-        }
-    }
-    Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         y: outputBar.mapToItem(root, 0, outputBar.height).y + 10
-        visible: !root.enlarged && (root.moving ? !root.hoveredOutput : !!root.notice)
+        visible: !root.enlarged && (root.moving ? !root.destination : !!root.notice)
         z: 7
         width: feedback.width + 24
         height: feedback.height + 10
@@ -655,7 +610,7 @@ Rectangle {
                 onClicked: {
                     const previous = root.previousWindow
                     const current = root.cards.find(c => c.address === previous.address && c.pid === previous.pid)
-                    if (current) root.moveWindow(current, "drop", previous.ws)
+                    if (current) root.moveWindow(current, previous.monitorName, previous.ws)
                     root.previousWindow = null
                     root.notice = ""
                 }
@@ -668,7 +623,7 @@ Rectangle {
         width: 220
         height: floatingPreview.hasContent ? 162 : 46
         x: Math.max(0, Math.min(root.width - width, root.cursor.x - width/2))
-        y: root.cursor.y < root.height/2 ? root.cursor.y + (root.hoveredOutput ? 80 : 20) : root.cursor.y - height - 20
+        y: root.cursor.y < root.height/2 ? root.cursor.y + 20 : root.cursor.y - height - 20
         color: root.panel
         radius: 15
         border.color: root.accent

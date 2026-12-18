@@ -324,20 +324,6 @@ public:
   }
 };
 
-QVariantMap workspaceList() {
-  QMap<int, QJsonObject> ordered;
-  for (QJsonValue w : query("workspaces"))
-    ordered[w["id"].toInt()] = w.toObject();
-  QVariantMap result;
-  for (const auto &w : ordered) {
-    const auto output = w["monitor"].toString();
-    auto list = result.value(output).toStringList();
-    list.append(workspace(w));
-    result[output] = list;
-  }
-  return result;
-}
-
 class Controller : public QObject {
   Q_OBJECT
 public:
@@ -377,7 +363,6 @@ public:
       Desktop d;
       return {{"cards", d.windows().toVariantList()},
               {"active", d.active.toVariantMap()},
-              {"spaces", workspaceList()},
               {"mode", monitorMode()}};
     } catch (QString error) {
       return {{"error", error}};
@@ -507,7 +492,6 @@ int main(int argc, char **argv) {
     QCoreApplication::addLibraryPath(app.applicationDirPath() +
                                      "/lib/qt6/plugins");
     QJsonArray cards;
-    QVariantMap spaces;
     QJsonObject active;
     QString output;
     bool remote = true;
@@ -518,12 +502,6 @@ int main(int argc, char **argv) {
       const QStringList apps{"firefox", "org.kde.dolphin", "kitty",  "code",
                              "steam",   "telegram",        "discord"};
       for (int i = 1; i <= 11; i++) {
-        const QString monitor = i < 8    ? "DP-1"
-                                : i < 11 ? "HDMI-A-1"
-                                         : "HEADLESS-MAC";
-        auto list = spaces.value(monitor).toStringList();
-        list.append(QString::number(i));
-        spaces[monitor] = list;
         cards.append(QJsonObject{{"title", "Window " + QString::number(i)},
                                  {"class", apps[(i - 1) % apps.size()]},
                                  {"monitorName", i < 8    ? "DP-1"
@@ -552,7 +530,6 @@ int main(int argc, char **argv) {
         return 1;
       cards = d.windows();
       active = d.active;
-      spaces = workspaceList();
       initCapture();
     }
     qmlRegisterType<ScreencopyView>("Native", 1, 0, "Preview");
@@ -626,7 +603,6 @@ int main(int argc, char **argv) {
     ctx->setContextProperty("displayMode", monitorMode());
     ctx->setContextProperty("initialCards", cards.toVariantList());
     ctx->setContextProperty("initialActive", active.toVariantMap());
-    ctx->setContextProperty("initialSpaces", spaces);
     ctx->setContextProperty(
         "theme",
         load(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +

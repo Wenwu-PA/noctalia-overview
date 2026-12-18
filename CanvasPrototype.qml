@@ -318,7 +318,7 @@ Item {
                             root.host.track(point)
                             const target = root.host.destination
                             if (target) {
-                                Qt.callLater(root.host.moveWindow, tile.client, target.kind, target.modelData)
+                                Qt.callLater(root.host.moveWindow, tile.client, target.modelData)
                                 root.cancelDrag()
                             } else if (point.y < 115 || point.y > root.height-85 ||
                                        point.x < 0 || point.x > root.width) {
