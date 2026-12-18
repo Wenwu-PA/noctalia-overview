@@ -107,6 +107,12 @@ class ScreencopyView : public QQuickPaintedItem {
         connect(&timer, &QTimer::timeout, this, &ScreencopyView::request);
     }
     void paint(QPainter *p) override { p->drawImage(boundingRect(), picture); }
+    Q_INVOKABLE void copyPreview(ScreencopyView *source) {
+        picture = source ? source->picture : QImage();
+        setImplicitSize(picture.width(), picture.height());
+        update();
+        emit contentChanged();
+    }
     bool hasContent() const { return !picture.isNull(); }
     bool live() const { return active; }
     QString source() const { return client; }

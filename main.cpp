@@ -100,11 +100,26 @@ struct Desktop {
   QString target, output;
   int remoteId = -1;
   QMap<int, QString> names;
+  QJsonObject active;
+  QJsonArray windows() const {
+    QJsonArray result;
+    for (auto item : clients) {
+      auto c = item.toObject();
+      if (!c["mapped"].toBool())
+        continue;
+      c["ws"] = workspace(c["workspace"].toObject());
+      c["monitorName"] = names.value(c["monitor"].toInt());
+      result.append(c);
+    }
+    return result;
+  }
   Desktop() {
     for (QJsonValue m : monitors) {
       auto name = m["name"].toString();
       int id = m["id"].toInt();
       names[id] = name;
+      if (m["activeWorkspace"].toObject()["id"].toInt() != 0)
+        active[name] = workspace(m["activeWorkspace"].toObject());
       if (m["focused"].toBool())
         output = name;
       if (name == screenName) {
@@ -129,6 +144,14 @@ void transfer(QString action, QString address = {}, QString destination = {},
   if (!lock.tryLock(500))
     throw QString("Перенос уже выполняется");
   Desktop desk;
+  QString targetMonitor;
+  if (action == "monitor") {
+    targetMonitor = destination;
+    destination = desk.active.value(targetMonitor).toString();
+    if (destination.isEmpty() || address.isEmpty())
+      throw QString("Экран отключён или рабочий стол недоступен");
+    action = "drop";
+  }
   bool restore = action == "restore";
   if (action == "disconnect") {
     if (desk.remoteId >= 0)
@@ -138,7 +161,8 @@ void transfer(QString action, QString address = {}, QString destination = {},
   auto records = load(journal);
   QString group;
   for (QJsonValue c : desk.clients)
-    if (c["address"] == address && c["pid"].toInt() == pid)
+    if (c["mapped"].toBool() && c["address"] == address &&
+        c["pid"].toInt() == pid)
       group = workspace(c["workspace"].toObject());
   if (!address.isEmpty() && group.isEmpty())
     throw QString("Окно уже закрыто");
@@ -180,7 +204,9 @@ void transfer(QString action, QString address = {}, QString destination = {},
                ", follow = false, " + selector + " })");
       bool verified = false;
       for (QJsonValue moved : query("clients"))
-        if (moved["address"] == key &&
+        if (moved["address"] == key && moved["pid"] == c["pid"] &&
+            (targetMonitor.isEmpty() ||
+             desk.names.value(moved["monitor"].toInt()) == targetMonitor) &&
             workspace(moved["workspace"].toObject()) == dest)
           verified = true;
       if (!verified)
@@ -226,7 +252,8 @@ public:
     QImage panel(requested, QImage::Format_ARGB32_Premultiplied);
     panel.fill(Qt::transparent);
     QPainter painter(&panel);
-    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    painter.setRenderHints(QPainter::Antialiasing |
+                           QPainter::SmoothPixmapTransform);
     const qreal radius = id.section('/', -1).toDouble();
     QBrush brush(image);
     const qreal scale = qMax(qreal(panel.width()) / image.width(),
@@ -261,6 +288,15 @@ public:
 class Controller : public QObject {
   Q_OBJECT
 public:
+  Q_INVOKABLE QVariantMap snapshot() {
+    try {
+      Desktop d;
+      return {{"cards", d.windows().toVariantList()},
+              {"active", d.active.toVariantMap()}};
+    } catch (QString error) {
+      return {{"error", error}};
+    }
+  }
   Q_INVOKABLE QString act(QString action, QString addr, QString dest, int pid) {
     try {
       if (action == "display")
@@ -382,9 +418,11 @@ int main(int argc, char **argv) {
     QCoreApplication::addLibraryPath(app.applicationDirPath() +
                                      "/lib/qt6/plugins");
     QJsonArray cards, spaces;
+    QJsonObject active;
     QString output;
     bool remote = true;
     if (demo) {
+      active = {{"HDMI-A-1", "8"}, {"DP-1", "2"}, {"HEADLESS-MAC", "11"}};
       const QStringList apps{"firefox", "org.kde.dolphin", "kitty",  "code",
                              "steam",   "telegram",        "discord"};
       for (int i = 1; i <= 11; i++) {
@@ -405,14 +443,8 @@ int main(int argc, char **argv) {
       if (remote &&
           !QProcess::startDetached(app.applicationFilePath(), {"--watch"}))
         return 1;
-      for (auto item : d.clients) {
-        auto c = item.toObject();
-        if (!c["mapped"].toBool())
-          continue;
-        c["ws"] = workspace(c["workspace"].toObject());
-        c["monitorName"] = d.names.value(c["monitor"].toInt());
-        cards.append(c);
-      }
+      cards = d.windows();
+      active = d.active;
       QMap<int, QString> ordered;
       for (QJsonValue w : query("workspaces"))
         ordered[w["id"].toInt()] = workspace(w.toObject());
@@ -482,7 +514,8 @@ int main(int argc, char **argv) {
     ctx->setContextProperty("demo", demo);
     ctx->setContextProperty("remote", remote);
     ctx->setContextProperty("displayMode", monitorMode());
-    ctx->setContextProperty("cards", cards.toVariantList());
+    ctx->setContextProperty("initialCards", cards.toVariantList());
+    ctx->setContextProperty("initialActive", active.toVariantMap());
     ctx->setContextProperty("spaces", spaces.toVariantList());
     ctx->setContextProperty(
         "theme",

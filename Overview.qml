@@ -14,7 +14,60 @@ Rectangle {
     property color surface: theme.surface_container || "#191622"
     property string monitor
     property var enlarged: null
-    readonly property var outputs: [...new Set(cards.map(c => c.monitorName))].sort()
+    property var cards: initialCards
+    property var active: initialActive
+    readonly property var outputs: Object.keys(active).sort()
+    property var moving: null
+    property var destination: null
+    property point cursor
+    property string notice
+    function label(name) {
+        return name === "HEADLESS-MAC" ? "MacBook" : name
+    }
+    function hit(repeater, position) {
+        for (let i = 0; i < repeater.count; ++i) {
+            const item = repeater.itemAt(i)
+            if (item && item.contains(item.mapFromItem(root, position.x, position.y)))
+                return item
+        }
+        return null
+    }
+    function track(position) {
+        cursor = position
+        destination = hit(monitors, position) || hit(workspaces, position)
+    }
+    function cancelMove() {
+        floatingPreview.copyPreview(null)
+        moving = null
+        destination = null
+    }
+    function moveWindow(client, kind, target) {
+        failure = ""
+        let result
+        if (demo) {
+            const ws = kind === "monitor" ? active[target] : target
+            const output = kind === "monitor" ? target : cards.find(c => c.ws === ws)?.monitorName
+            cards = cards.map(c => c.pid === client.pid ? Object.assign({}, c, {ws: ws, monitorName: output}) : c)
+            result = cards.find(c => c.pid === client.pid)
+        } else {
+            failure = backend.act(kind, client.address, target, client.pid)
+            const snapshot = backend.snapshot()
+            if (snapshot.error) {
+                failure = failure || snapshot.error
+                return
+            }
+            active = snapshot.active
+            cards = snapshot.cards
+            if (monitor && !active[monitor]) monitor = ""
+            result = cards.find(c => c.address === client.address && c.pid === client.pid)
+        }
+        if (!failure && result) {
+            notice = label(result.monitorName) + "  ·  Стол " + result.ws
+            clearNotice.restart()
+        }
+        search.forceActiveFocus()
+    }
+    Timer { id: clearNotice; interval: 1800; onTriggered: root.notice = "" }
     function outputColor(name) {
         return [accent, theme.tertiary || "#b3dba0", theme.secondary || "#ffbfad"][outputs.indexOf(name) % 3]
     }
@@ -27,7 +80,7 @@ Rectangle {
         id: wheel
         property real delta: 0
         target: null
-        enabled: !root.enlarged
+        enabled: !root.enlarged && !root.moving
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: event => {
             delta += event.angleDelta.y || event.pixelDelta.y
@@ -54,7 +107,7 @@ Rectangle {
         exitTimer.start()
     }
     Timer { id: exitTimer; interval: 170; onTriggered: Qt.quit() }
-    Shortcut { sequence: "Escape"; onActivated: { if (root.enlarged) root.enlarged = null; else root.dismiss() } }
+    Shortcut { sequence: "Escape"; onActivated: { if (root.moving) root.cancelMove(); else if (root.enlarged) root.enlarged = null; else root.dismiss() } }
     function act(action, card, destination) {
         if (demo) return
         failure = backend.act(action, card?.address || "", destination || "", card?.pid || 0)
@@ -122,7 +175,13 @@ Rectangle {
                 Keys.onUpPressed: grid.moveCurrentIndexUp()
                 Keys.onTabPressed: grid.currentIndex = (grid.currentIndex+1)%Math.max(grid.count,1)
             }
-            Item { Layout.fillWidth: true }
+            Text {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                text: root.moving ? (root.destination ? "Перенести → " + root.destination.text : "Перетащите на экран или номер стола") : root.notice
+                elide: Text.ElideRight
+                color: root.accent
+            }
             Rectangle {
                 color: theme.on_secondary || root.panel
                 radius: height/2
@@ -158,11 +217,26 @@ Rectangle {
                 onClicked: { root.monitor = ""; root.selectedSpace = "" }
             }
             Repeater {
+                id: monitors
                 model: root.outputs
                 Pill {
                     required property string modelData
-                    text: modelData === "HEADLESS-MAC" ? "MacBook" : modelData
-                    chosen: root.monitor === modelData
+                    id: outputButton
+                    objectName: "monitor-" + modelData
+                    property string kind: "monitor"
+                    text: root.label(modelData) + "  ·  Стол " + root.active[modelData]
+                    horizontalPadding: 20
+                    verticalPadding: 12
+                    chosen: root.moving ? root.destination === outputButton : root.monitor === modelData
+                    background: Rectangle {
+                        radius: height/2
+                        color: outputButton.chosen ? root.accent : Qt.alpha(root.ink, root.moving ? 0.15 : 0.06)
+                        border.width: root.moving ? 2 : 0
+                        border.color: root.outputColor(outputButton.modelData)
+                        Behavior on color { ColorAnimation { duration: 100 } }
+                    }
+                    ToolTip.visible: hovered && !root.moving
+                    ToolTip.text: "Перетащите окно сюда · Стол " + root.active[modelData]
                     onClicked: {
                         root.monitor = chosen ? "" : modelData
                         root.selectedSpace = ""
@@ -210,18 +284,12 @@ Rectangle {
                     height: tile.height-2*grid.gap
                     radius: Math.min(18, height/6)
                     color: Qt.alpha(tile.GridView.isCurrentItem ? (theme.surface_container_highest || root.panel) : root.panel, 1)
-                    border.width: tile.GridView.isCurrentItem ? 2 : 0
                     border.color: root.accent
                     scale: pointer.containsMouse ? 1 + Math.min(0.018, grid.gap/Math.max(width,height)) : 1
                     Behavior on scale { NumberAnimation { duration: 125; easing.type: Easing.OutCubic } }
-                    Drag.active: pointer.drag.active
-                    Drag.hotSpot.x: pointer.mouseX
-                    Drag.hotSpot.y: pointer.mouseY
                     property var client: tile.modelData
-                    states: State {
-                        when: pointer.drag.active
-                        ParentChange { target: card; parent: root }
-                    }
+                    objectName: "window-" + tile.index
+                    border.width: tile.GridView.isCurrentItem || (root.moving && pointer.tracking) ? 2 : 0
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: Math.min(10, card.height/12)
@@ -292,14 +360,42 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                        drag.target: card
-                        onEntered: grid.currentIndex = tile.index
-                        onReleased: {
-                            if (drag.active) card.Drag.drop()
-                            card.x = Qt.binding(() => grid.gap + card.offset)
-                            card.y = Qt.binding(() => grid.gap)
+                        property point origin
+                        property bool tracking: false
+                        cursorShape: tracking ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                        onEntered: if (!root.moving) grid.currentIndex = tile.index
+                        onPressed: mouse => {
+                            tracking = false
+                            origin = mapToItem(root, mouse.x, mouse.y)
+                        }
+                        onPositionChanged: mouse => {
+                            if (!(pressedButtons & Qt.LeftButton)) return
+                            const point = mapToItem(root, mouse.x, mouse.y)
+                            if (!tracking && Math.hypot(point.x - origin.x, point.y - origin.y) >= 8) {
+                                tracking = true
+                                floatingPreview.copyPreview(preview)
+                                root.moving = card.client
+                                root.notice = ""
+                            }
+                            if (tracking && root.moving) root.track(point)
+                        }
+                        onCanceled: {
+                            tracking = false
+                            root.cancelMove()
+                        }
+                        onReleased: mouse => {
+                            if (!tracking) return
+                            if (root.moving) {
+                                root.track(mapToItem(root, mouse.x, mouse.y))
+                                const target = root.destination
+                                const client = root.moving
+                                root.cancelMove()
+                                if (target) Qt.callLater(root.moveWindow, client, target.kind, target.modelData)
+                            }
+                            Qt.callLater(() => tracking = false)
                         }
                         onClicked: mouse => {
+                            if (tracking) return
                             if (mouse.button === Qt.MiddleButton) root.enlarged = card.client
                             else if (mouse.button === Qt.RightButton) menu.popup()
                             else root.act(remote && (mouse.modifiers & Qt.ShiftModifier) ? "group" : "pick",card.client)
@@ -307,6 +403,20 @@ Rectangle {
                     }
                     Menu {
                         id: menu
+                        Menu {
+                            id: moveMenu
+                            title: "Перенести на экран"
+                            Instantiator {
+                                model: root.outputs
+                                delegate: MenuItem {
+                                    required property string modelData
+                                    text: root.label(modelData) + " · Стол " + root.active[modelData]
+                                    onTriggered: Qt.callLater(root.moveWindow, card.client, "monitor", modelData)
+                                }
+                                onObjectAdded: (index, item) => moveMenu.insertItem(index, item)
+                                onObjectRemoved: (index, item) => moveMenu.removeItem(item)
+                            }
+                        }
                         MenuItem { text: "Увеличить"; onTriggered: root.enlarged = card.client }
                         MenuItem { text: "Вернуть окно"; onTriggered: root.act("restore",card.client) }
                         MenuItem { enabled: remote; text: "Забрать окна стола"; onTriggered: root.act("group",card.client) }
@@ -319,21 +429,52 @@ Rectangle {
             Layout.maximumWidth: shell.width-32
             spacing: 4
             Repeater {
+                id: workspaces
                 model: spaces
                 delegate: Pill {
                     required property string modelData
+                    id: spaceButton
+                    objectName: "space-" + modelData
+                    property string kind: "drop"
                     text: modelData
-                    chosen: root.selectedSpace === modelData
+                    chosen: root.moving ? root.destination === spaceButton : root.selectedSpace === modelData
                     horizontalPadding: 14
                     onClicked: { root.monitor = ""; root.selectedSpace = chosen ? "" : modelData }
-                    DropArea {
-                        anchors.fill: parent
-                        onDropped: drop => root.act("drop",drop.source.client,modelData)
-                    }
+
                 }
             }
         }
     }
+    }
+    Rectangle {
+        visible: !!root.moving
+        z: 5
+        width: 220
+        height: floatingPreview.hasContent ? 162 : 46
+        x: Math.max(0, Math.min(root.width - width, root.cursor.x - width/2))
+        y: root.cursor.y < root.height/2 ? root.cursor.y + 20 : root.cursor.y - height - 20
+        color: root.panel
+        radius: 15
+        border.color: root.accent
+        Preview {
+            id: floatingPreview
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 8
+            property real ratio: implicitHeight ? implicitWidth/implicitHeight : 1
+            width: Math.min(204, 112 * ratio)
+            height: width / ratio
+        }
+        Text {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 12
+            text: root.moving?.title || root.moving?.class || ""
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: root.ink
+            verticalAlignment: Text.AlignVCenter
+        }
     }
     Rectangle {
         anchors.fill: shell

@@ -8,7 +8,9 @@ int selfTest() {
   static int pid = 123;
   ipc = [](QString cmd) -> QByteArray {
     if (cmd == "j/monitors") {
-      QJsonArray rows{QJsonObject{{"name", "HDMI-A-1"}, {"id", 0}}};
+      QJsonArray rows{QJsonObject{{"name", "HDMI-A-1"},
+                                  {"id", 0},
+                                  {"activeWorkspace", QJsonObject{{"id", 8}}}}};
       if (attached)
         rows.append(QJsonObject{{"name", screenName},
                                 {"id", 2},
@@ -38,6 +40,19 @@ int selfTest() {
       return "ok";
     return "bad command";
   };
+  transfer("monitor", "0xabc", screenName, pid);
+  if (current != 11 || load(journal).isEmpty())
+    return 9;
+  transfer("monitor", "0xabc", "HDMI-A-1", pid);
+  if (current != 8 || !load(journal).isEmpty())
+    return 10;
+  try {
+    transfer("monitor", "0xabc", "removed", pid);
+    return 11;
+  } catch (const QString &) {
+    if (current != 8)
+      return 12;
+  }
   transfer("pick", "0xabc", "", pid);
   transfer("disconnect");
   if (current != 11 || load(journal).isEmpty())
