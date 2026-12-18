@@ -166,13 +166,6 @@ class ScreencopyView : public QQuickItem {
         timer.setSingleShot(true);
         connect(&timer, &QTimer::timeout, this, &ScreencopyView::request);
     }
-    Q_INVOKABLE void copyPreview(ScreencopyView *source) {
-        textureDirty = true;
-        picture = source ? source->picture : QImage();
-        setImplicitSize(picture.width(), picture.height());
-        update();
-        emit contentChanged();
-    }
     qreal captureScale() const { return zoom; }
     void setCaptureScale(qreal value) {
         if (qFuzzyCompare(zoom, value)) return;

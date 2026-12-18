@@ -1,3 +1,6 @@
+#ifdef OVERVIEW_UI_TEST
+#include <QTest>
+#endif
 #include "export.h"
 #include "foreign.h"
 #include <LayerShellQt/Window>
@@ -15,6 +18,7 @@
 #include <QScreen>
 #include <QtCore>
 #include <QtGui/qguiapplication_platform.h>
+#include <memory>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -456,9 +460,8 @@ int watch() {
 int main(int argc, char **argv) {
   try {
     const QString option = argc > 1 ? QString(argv[1]) : QString();
-    const bool canvas = option == "--canvas" || option == "--canvas-demo";
     const bool demo = option == "--demo" || option == "--canvas-demo";
-    if (argc > 1 && !canvas && !demo) {
+    if (argc > 1 && option != "--canvas" && !demo) {
       QCoreApplication app(argc, argv);
       QString mode = argv[1];
       if (mode == "--mac-start" || mode == "--mac-end") {
@@ -484,8 +487,13 @@ int main(int argc, char **argv) {
                 << d.clients.size();
         return 0;
       }
-      return 2;
+      fprintf(stderr, "Usage: noctalia-overview [--demo|--check|--test|--restore|--mac-start|--mac-end]\n");
+      return mode == "--help" ? 0 : 2;
     }
+#ifdef OVERVIEW_UI_TEST
+    if (!demo)
+      return 2;
+#endif
     QGuiApplication app(argc, argv);
     if (QIcon::themeName().isEmpty())
       QIcon::setThemeName("breeze");
@@ -494,6 +502,7 @@ int main(int argc, char **argv) {
     QJsonArray cards;
     QJsonObject active;
     QString output;
+    std::unique_ptr<QLockFile> viewLock;
     bool remote = true;
     bool fullscreen = false;
     if (demo) {
@@ -514,6 +523,14 @@ int main(int argc, char **argv) {
     } else {
       Desktop d;
       output = d.output;
+      viewLock = std::make_unique<QLockFile>(
+          journal + ".view-" + QUrl::toPercentEncoding(output));
+      viewLock->setStaleLockTime(0);
+      if (!viewLock->tryLock()) {
+        if (viewLock->error() == QLockFile::LockFailedError)
+          return 0;
+        throw QString("Не удалось создать блокировку обзора");
+      }
       for (QJsonValue monitor : d.monitors)
         if (monitor["name"] == output)
           fullscreen = !monitor["solitary"].toString().isEmpty() &&
@@ -595,7 +612,6 @@ int main(int argc, char **argv) {
         wallpaper.isEmpty() ? QString() : QString("image://wallpaper/blur"));
     ctx->setContextProperty("backend", &controller);
     ctx->setContextProperty("demo", demo);
-    ctx->setContextProperty("startCanvas", canvas);
     ctx->setContextProperty("remoteOutput", screenName);
     ctx->setContextProperty("currentOutput", output);
     if (!demo)
@@ -610,18 +626,21 @@ int main(int argc, char **argv) {
             .toVariantMap());
     view.setColor(Qt::transparent);
     view.setResizeMode(QQuickView::SizeRootObjectToView);
-    view.setSource(
-        QUrl::fromLocalFile(app.applicationDirPath() + "/Overview.qml"));
+    view.setSource(QUrl("qrc:/Overview.qml"));
     if (view.status() != QQuickView::Ready)
       return 1;
     view.show();
+#ifdef OVERVIEW_UI_TEST
+#include "gestures.inc"
+#else
     if (demo)
       QTimer::singleShot(650, [&] {
-        app.exit(view.grabWindow().save(canvas ? "build/canvas.png"
+        app.exit(view.grabWindow().save(option == "--canvas-demo" ? "build/canvas.png"
                                                : "build/demo.png")
                      ? 0
                      : 1);
       });
+#endif
     return app.exec();
   } catch (QString e) {
     fprintf(stderr, "%s\n", qPrintable(e));

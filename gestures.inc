@@ -1,0 +1,112 @@
+QTimer::singleShot(400, [&] {
+  auto root = view.rootObject();
+  auto find = [&](auto &&self, QQuickItem *item,
+                  const QString &name) -> QQuickItem * {
+    if (item->objectName() == name)
+      return item;
+    for (auto child : item->childItems())
+      if (auto found = self(self, child, name))
+        return found;
+    return nullptr;
+  };
+  auto point = [&](QString name) {
+    auto item = find(find, root, name);
+    if (!item)
+      qFatal("missing %s", qPrintable(name));
+    return item->mapToScene(item->boundingRect().center()).toPoint();
+  };
+  auto tile = find(find, root, "tile-0");
+  auto world = find(find, root, "world");
+  auto drag = [&](QPoint start) {
+    QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, start);
+    for (int i = 1; i < 6; ++i)
+      QTest::mouseMove(&view, start + QPoint(i * 15, i * 10), 20);
+    QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier,
+                        start + QPoint(75, 50));
+    QTest::qWait(250);
+  };
+  auto before = world->x();
+  drag({12, 12});
+  if (world->x() == before)
+    qFatal("pan failed");
+  before = tile->x();
+  drag(point("tile-0"));
+  if (tile->x() == before)
+    qFatal("drag failed");
+  auto pos = point("tile-0");
+  auto scale = world->scale();
+  QWheelEvent wheel(pos, pos, {}, QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+                    Qt::ScrollUpdate, false);
+  QCoreApplication::sendEvent(&view, &wheel);
+  QTest::qWait(350);
+  if (world->scale() <= scale)
+    qFatal("zoom failed");
+  QTest::keyClick(&view, Qt::Key_0);
+  QTest::qWait(350);
+  auto click = [&](QString name) {
+    QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, point(name));
+    QTest::qWait(320);
+  };
+  auto sendToMac = [&](bool cancel) {
+    auto origin = point("tile-0");
+    auto target = point("monitor-HEADLESS-MAC");
+    QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, origin);
+    QTest::mouseMove(&view, (origin + target) / 2, 30);
+    QTest::mouseMove(&view, target, 30);
+    QTest::qWait(130);
+    if (!root->property("destination").value<QObject *>())
+      qFatal("no target");
+    if (cancel)
+      QTest::keyClick(&view, Qt::Key_Escape);
+    QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, target);
+    QTest::qWait(200);
+    if ((point("tile-0") - origin).manhattanLength() > 2)
+      qFatal("position lost");
+  };
+  sendToMac(true);
+  if (!root->property("notice").toString().isEmpty())
+    qFatal("cancel failed");
+  sendToMac(false);
+  if (!root->property("notice").toString().contains("Виртуальный"))
+    qFatal("move failed");
+  click("monitor-HEADLESS-MAC");
+  if (!tile->isVisible() || find(find, root, "tile-4")->isVisible())
+    qFatal("filter failed");
+  click("collect");
+  if (!find(find, root, "tile-4")->isVisible())
+    qFatal("collect failed");
+  click("restore");
+  if (tile->isVisible())
+    qFatal("restore failed");
+  click("all-outputs");
+  auto saved = point("tile-0");
+  QTest::mouseClick(&view, Qt::MiddleButton, Qt::NoModifier, saved);
+  QTest::qWait(200);
+  QTest::keyClick(&view, Qt::Key_Escape);
+  QTest::qWait(220);
+  QTest::mouseClick(&view, Qt::RightButton, Qt::NoModifier, point("tile-0"));
+  QTest::qWait(200);
+  if (root->property("menuOpen").toBool() ||
+      root->property("enlarged").isNull())
+    qFatal("preview failed");
+  QTest::keyClick(&view, Qt::Key_Escape);
+  QTest::qWait(250);
+  auto start = point("tile-0");
+  auto monitor = point("monitor-HDMI-A-1");
+  QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, start);
+  QTest::mouseMove(&view, (start + monitor) / 2, 40);
+  QTest::mouseMove(&view, monitor, 40);
+  QTest::qWait(150);
+  if (find(find, root, "workspace-9"))
+    qFatal("workspace selector unexpectedly present");
+  QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, monitor);
+  QTest::qWait(220);
+  if (!root->property("notice").toString().endsWith("8"))
+    qFatal("active workspace move failed");
+  click("undo-move");
+  click("monitor-DP-1");
+  if (!find(find, root, "tile-0")->isVisible())
+    qFatal("undo failed");
+  fprintf(stderr, "canvas gestures OK\n");
+  app.exit(0);
+});

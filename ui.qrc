@@ -1,0 +1,6 @@
+<RCC>
+  <qresource prefix="/">
+    <file>Overview.qml</file>
+    <file>WindowCanvas.qml</file>
+  </qresource>
+</RCC>

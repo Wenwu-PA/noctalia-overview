@@ -37,7 +37,7 @@ Item {
         if (tile) tile.z = ++topZ
     }
     function sync() {
-        if (!host.canvas || !tiles.count) return
+        if (!tiles.count) return
         if (!initialized) {
             initialized = true
             arrange()
@@ -74,10 +74,7 @@ Item {
     Connections {
         target: root.host
         function onMonitorChanged() {
-            if (root.host.canvas) Qt.callLater(() => { root.sync(); root.fit() })
-        }
-        function onCanvasChanged() {
-            if (root.host.canvas) Qt.callLater(root.sync)
+            Qt.callLater(() => { root.sync(); root.fit() })
         }
     }
     property color ink: theme.on_surface || "#f4efff"
@@ -158,7 +155,7 @@ Item {
         color: root.surface
         Image {
             anchors.fill: parent
-            source: root.host.canvas && wallpaperUrl ? wallpaperUrl + "/0" : ""
+            source: wallpaperUrl ? wallpaperUrl + "/0" : ""
             sourceSize: Qt.size(width, height)
             asynchronous: true
             opacity: status === Image.Ready ? 0.62 : 0
@@ -214,7 +211,7 @@ Item {
             Behavior on scale { enabled: !root.panning; NumberAnimation { duration: 225; easing.type: Easing.OutCubic } }
             Repeater {
                 id: tiles
-                model: root.host.canvas ? root.cards.length : 0
+                model: root.cards.length
                 delegate: Rectangle {
                     id: tile
                     required property int index
