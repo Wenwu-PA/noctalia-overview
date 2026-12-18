@@ -1,0 +1,15 @@
+#!/bin/bash
+set -eu
+if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+    shopt -s nullglob
+    sockets=("${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/hypr/*/.socket.sock)
+    if (( ${#sockets[@]} != 1 )); then
+        echo 'A unique Hyprland session is required' >&2
+        exit 1
+    fi
+    session_dir=$(dirname "${sockets[0]}")
+    export HYPRLAND_INSTANCE_SIGNATURE="${session_dir##*/}"
+fi
+export QT_QPA_PLATFORM=wayland
+project=$(dirname "$(readlink -f "$0")")
+exec "$project/build/noctalia-overview" "$@"

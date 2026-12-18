@@ -2,14 +2,14 @@
 #include "foreign.h"
 #include <LayerShellQt/Window>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QLocalSocket>
 #include <QPainter>
 #include <QQmlContext>
 #include <QQmlEngine>
+#include <QQuickImageProvider>
 #include <QQuickPaintedItem>
 #include <QQuickView>
-#include <QQuickImageProvider>
-#include <QIcon>
 #include <QScreen>
 #include <QtCore>
 #include <QtGui/qguiapplication_platform.h>
@@ -193,12 +193,15 @@ void transfer(QString action, QString address = {}, QString destination = {},
       dispatch("hl.dsp.focus({ " + selector + " })");
   }
 }
+#include "monitor.inc"
 class AppIcons : public QQuickImageProvider {
 public:
   AppIcons() : QQuickImageProvider(Pixmap) {}
-  QPixmap requestPixmap(const QString &id, QSize *size, const QSize &) override {
-    auto icon = QIcon::fromTheme(id, QIcon::fromTheme(id.toLower(),
-                QIcon::fromTheme("application-x-executable")));
+  QPixmap requestPixmap(const QString &id, QSize *size,
+                        const QSize &) override {
+    auto icon = QIcon::fromTheme(
+        id, QIcon::fromTheme(id.toLower(),
+                             QIcon::fromTheme("application-x-executable")));
     auto pixmap = icon.pixmap(96, 96);
     *size = pixmap.size();
     return pixmap;
@@ -210,7 +213,10 @@ class Controller : public QObject {
 public:
   Q_INVOKABLE QString act(QString action, QString addr, QString dest, int pid) {
     try {
-      transfer(action, addr, dest, pid);
+      if (action == "display")
+        macCommand(dest);
+      else
+        transfer(action, addr, dest, pid);
       return {};
     } catch (QString error) {
       return error.isEmpty() ? "Ошибка Hyprland" : error;
@@ -244,8 +250,48 @@ int watch() {
         retry.start(400);
     }
   });
-  QObject::connect(&events, &QLocalSocket::disconnected, qApp,
-                   &QCoreApplication::quit);
+  QObject::connect(&events, &QLocalSocket::disconnected,
+                   QCoreApplication::instance(), &QCoreApplication::quit);
+  // A paused Desktop does not necessarily execute Sunshine's undo command.
+  const QString logPath =
+      QDir::homePath() +
+      "/.var/app/dev.lizardbyte.app.Sunshine/config/sunshine/sunshine.log";
+  QFileSystemWatcher logs;
+  logs.addPath(QFileInfo(logPath).absolutePath());
+  logs.addPath(logPath);
+  qint64 offset = QFileInfo(logPath).size();
+  QObject::connect(&logs, &QFileSystemWatcher::directoryChanged, [&] {
+    if (!logs.files().contains(logPath) && logs.addPath(logPath))
+      offset = 0;
+  });
+  QObject::connect(&logs, &QFileSystemWatcher::fileChanged, [&] {
+    QFile log(logPath);
+    if (!log.open(QFile::ReadOnly))
+      return;
+    if (log.size() < offset)
+      offset = 0;
+    log.seek(offset);
+    while (!log.atEnd()) {
+      auto raw = log.readLine();
+      if (!raw.endsWith('\n'))
+        break;
+      auto line = raw.trimmed();
+      offset = log.pos();
+      if (readText(sessionPath).isEmpty())
+        continue;
+      try {
+        if (line.endsWith("Info: CLIENT DISCONNECTED"))
+          macCommand("end");
+        if (line.endsWith("Info: CLIENT CONNECTED")) {
+          QLockFile guard(sessionPath + ".lock");
+          if (guard.tryLock(1000) && !readText(sessionPath).isEmpty())
+            writeText(sessionPath, QUuid::createUuid().toString());
+        }
+      } catch (QString error) {
+        qWarning() << error;
+      }
+    }
+  });
   recover();
   return QCoreApplication::exec();
 }
@@ -255,6 +301,15 @@ int main(int argc, char **argv) {
     if (argc > 1 && QString(argv[1]) != "--demo") {
       QCoreApplication app(argc, argv);
       QString mode = argv[1];
+      if (mode == "--mac-start" || mode == "--mac-end") {
+        macCommand(mode.mid(6));
+        return 0;
+      }
+      if (mode == "--expire" && argc == 3) {
+        QThread::sleep(30);
+        macCommand("expire", argv[2]);
+        return 0;
+      }
       if (mode == "--test")
         return selfTest();
       if (mode == "--watch")
@@ -272,19 +327,23 @@ int main(int argc, char **argv) {
     }
     bool demo = argc > 1;
     QGuiApplication app(argc, argv);
-    if (QIcon::themeName().isEmpty()) QIcon::setThemeName("breeze");
+    if (QIcon::themeName().isEmpty())
+      QIcon::setThemeName("breeze");
     QCoreApplication::addLibraryPath(app.applicationDirPath() +
                                      "/lib/qt6/plugins");
     QJsonArray cards, spaces;
     QString output;
     bool remote = true;
     if (demo) {
-      const QStringList apps{"firefox", "org.kde.dolphin", "kitty", "code", "steam", "telegram", "discord"};
+      const QStringList apps{"firefox", "org.kde.dolphin", "kitty",  "code",
+                             "steam",   "telegram",        "discord"};
       for (int i = 1; i <= 11; i++) {
         spaces.append(QString::number(i));
         cards.append(QJsonObject{{"title", "Window " + QString::number(i)},
-                                 {"class", apps[(i-1)%apps.size()]},
-                                 {"monitorName", i < 8 ? "DP-1" : i < 11 ? "HDMI-A-1" : "HEADLESS-MAC"},
+                                 {"class", apps[(i - 1) % apps.size()]},
+                                 {"monitorName", i < 8    ? "DP-1"
+                                                 : i < 11 ? "HDMI-A-1"
+                                                          : "HEADLESS-MAC"},
                                  {"ws", QString::number(i)},
                                  {"pid", i},
                                  {"address", "0x0"}});
@@ -341,9 +400,35 @@ int main(int argc, char **argv) {
     } else
       view.resize(2560, 1664);
     auto ctx = view.rootContext();
+    QFile settings(qEnvironmentVariable("XDG_STATE_HOME",
+                                        QDir::homePath() + "/.local/state") +
+                   "/noctalia/settings.toml");
+    // Noctalia stores the default and output overrides in an inline TOML table.
+    QString wallpaper;
+    if (settings.open(QFile::ReadOnly)) {
+      while (!settings.atEnd()) {
+        auto line = QString::fromUtf8(settings.readLine());
+        if (!line.startsWith("wallpaper ="))
+          continue;
+        QRegularExpression paths(
+            R"rx(([\w-]+)\s*=\s*\{\s*path\s*=\s*"([^"]+)")rx");
+        auto matches = paths.globalMatch(line);
+        while (matches.hasNext()) {
+          auto match = matches.next();
+          if (match.captured(1) == "default" || match.captured(1) == output) {
+            if (QFileInfo::exists(match.captured(2)))
+              wallpaper = match.captured(2);
+            if (match.captured(1) == output)
+              break;
+          }
+        }
+      }
+    }
+    ctx->setContextProperty("wallpaperUrl", QUrl::fromLocalFile(wallpaper));
     ctx->setContextProperty("backend", &controller);
     ctx->setContextProperty("demo", demo);
     ctx->setContextProperty("remote", remote);
+    ctx->setContextProperty("displayMode", monitorMode());
     ctx->setContextProperty("cards", cards.toVariantList());
     ctx->setContextProperty("spaces", spaces.toVariantList());
     ctx->setContextProperty(

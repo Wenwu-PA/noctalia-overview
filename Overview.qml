@@ -21,7 +21,39 @@ Rectangle {
     property string selectedSpace
     property string failure
     property bool opened: false
-    color: Qt.alpha(theme.surface || "#111017", 0.94)
+    color: "transparent"
+    Image {
+        anchors.fill: parent
+        source: wallpaperUrl
+        fillMode: Image.PreserveAspectCrop
+        sourceSize.width: root.width
+        asynchronous: true
+    }
+    Rectangle {
+        anchors.fill: parent
+        color: Qt.alpha(theme.scrim || "#000000", 0.32)
+        MouseArea { anchors.fill: parent; onClicked: root.dismiss() }
+    }
+    WheelHandler {
+        id: wheel
+        property real delta: 0
+        target: null
+        enabled: !root.enlarged
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: event => {
+            delta += event.angleDelta.y || event.pixelDelta.y
+            resetWheel.restart()
+            if (Math.abs(delta) < 100 || cooldown.running) return
+            const screens = [""].concat(root.outputs)
+            const index = screens.indexOf(root.monitor)
+            root.monitor = screens[(index + (delta < 0 ? 1 : -1) + screens.length) % screens.length]
+            root.selectedSpace = ""
+            delta = 0
+            cooldown.start()
+        }
+    }
+    Timer { id: cooldown; interval: 115 }
+    Timer { id: resetWheel; interval: 220; onTriggered: wheel.delta = 0 }
     opacity: opened ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 165 } }
     Component.onCompleted: {
@@ -42,63 +74,86 @@ Rectangle {
     component Pill: Button {
         id: pill
         property bool chosen: false
-        padding: 10
-        horizontalPadding: 20
+        padding: 7
+        horizontalPadding: 13
         background: Rectangle {
             radius: height / 2
-            color: pill.chosen || pill.hovered || pill.down ? root.accent : root.panel
+            color: pill.chosen ? root.accent : pill.hovered || pill.down ? Qt.alpha(root.accent, 0.18) : "transparent"
         }
         contentItem: Text {
             text: pill.text
-            color: pill.chosen || pill.hovered || pill.down ? (theme.on_primary || "#171329") : root.ink
+            color: pill.chosen ? (theme.on_primary || "#171329") : root.ink
             font.pixelSize: 15
             horizontalAlignment: Text.AlignHCenter
         }
     }
+    Rectangle {
+        id: shell
+        anchors.centerIn: parent
+        width: Math.min(root.width * 0.89, 2050)
+        height: Math.min(root.height * 0.84, 1320)
+        radius: 26
+        color: Qt.alpha(root.surface, 0.91)
+        border.color: Qt.alpha(root.ink, 0.12)
+        scale: root.opened ? 1 : 0.95
+        Behavior on scale { NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
+        MouseArea { anchors.fill: parent }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Math.min(root.width, root.height) * 0.028
-        spacing: 12
-        scale: root.opened ? 1 : 0.94
-        Behavior on scale { NumberAnimation { duration: 230; easing.type: Easing.OutCubic } }
+        anchors.margins: 14
+        spacing: 6
         RowLayout {
             Layout.fillWidth: true
-            spacing: 12
-            Text {
-                text: "Обзор окон"
-                color: root.ink
-                font.pixelSize: 24
-                font.weight: Font.DemiBold
-                Layout.rightMargin: 16
-                visible: root.width > 950
-            }
+            spacing: 8
             TextField {
                 id: search
                 Layout.fillWidth: true
-                Layout.maximumWidth: 480
+                Layout.maximumWidth: 320
+                Layout.minimumWidth: 70
                 placeholderText: "Поиск окон"
                 placeholderTextColor: root.muted
                 color: root.ink
-                font.pixelSize: 18
-                padding: 16
-                leftPadding: 24
-                background: Rectangle { radius: 32; color: root.panel }
+                font.pixelSize: 15
+                padding: 9
+                leftPadding: 16
+                background: Rectangle { radius: height/2; color: Qt.alpha(root.ink, 0.07) }
                 onAccepted: if (grid.count) root.act("pick",grid.model[grid.currentIndex])
                 Keys.onDownPressed: grid.moveCurrentIndexDown()
                 Keys.onUpPressed: grid.moveCurrentIndexUp()
                 Keys.onTabPressed: grid.currentIndex = (grid.currentIndex+1)%Math.max(grid.count,1)
             }
             Item { Layout.fillWidth: true }
+            Rectangle {
+                color: theme.on_secondary || root.panel
+                radius: height/2
+                implicitWidth: actions.implicitWidth + 10
+                implicitHeight: actions.implicitHeight + 8
+                Row {
+                    id: actions
+                    anchors.centerIn: parent
             Pill { visible: remote; text: "Собрать все"; onClicked: root.act("all") }
             Pill { text: "Вернуть все"; onClicked: root.act("restore") }
+                }
+            }
+            Pill {
+                text: "Mac  ·  " + (displayMode === "auto" ? "Авто" : displayMode === "on" ? "Вкл" : "Выкл")
+                onClicked: modes.popup()
+                Menu {
+                    id: modes
+                    MenuItem { text: "Авто · Sunshine"; onTriggered: root.act("display", null, "auto") }
+                    MenuItem { text: "Включить экран"; onTriggered: root.act("display", null, "on") }
+                    MenuItem { text: "Вернуть окна и выключить"; onTriggered: root.act("display", null, "off") }
+                }
+            }
             Pill { text: "✕"; onClicked: root.dismiss() }
         }
         Text { visible: !!root.failure; text: root.failure; color: theme.error || "salmon" }
         Flow {
-            Layout.fillWidth: true
-            spacing: 8
+            Layout.alignment: Qt.AlignHCenter
+            Layout.maximumWidth: shell.width-32
+            spacing: 4
             Pill {
-                text: "Все экраны   " + cards.length
+                text: "Все экраны"
                 chosen: !root.monitor && !root.selectedSpace
                 onClicked: { root.monitor = ""; root.selectedSpace = "" }
             }
@@ -106,7 +161,7 @@ Rectangle {
                 model: root.outputs
                 Pill {
                     required property string modelData
-                    text: modelData + "   " + cards.filter(c => c.monitorName === modelData).length
+                    text: modelData === "HEADLESS-MAC" ? "MacBook" : modelData
                     chosen: root.monitor === modelData
                     onClicked: {
                         root.monitor = chosen ? "" : modelData
@@ -154,7 +209,7 @@ Rectangle {
                     width: tile.width-2*grid.gap
                     height: tile.height-2*grid.gap
                     radius: Math.min(18, height/6)
-                    color: tile.GridView.isCurrentItem ? root.panel : root.surface
+                    color: tile.GridView.isCurrentItem ? root.panel : Qt.alpha(root.ink, 0.045)
                     border.width: tile.GridView.isCurrentItem ? 2 : 0
                     border.color: root.accent
                     scale: pointer.containsMouse ? 1 + Math.min(0.018, grid.gap/Math.max(width,height)) : 1
@@ -260,8 +315,9 @@ Rectangle {
             }
         }
         Flow {
-            Layout.fillWidth: true
-            spacing: 8
+            Layout.alignment: Qt.AlignHCenter
+            Layout.maximumWidth: shell.width-32
+            spacing: 4
             Repeater {
                 model: spaces
                 delegate: Pill {
@@ -277,6 +333,7 @@ Rectangle {
                 }
             }
         }
+    }
     }
     Rectangle {
         anchors.fill: parent

@@ -54,5 +54,19 @@ int selfTest() {
     return 4;
   --pid;
   transfer("restore");
-  return current == 8 && load(journal).isEmpty() ? 0 : 5;
+  if (current != 8 || !load(journal).isEmpty())
+    return 5;
+  sessionPath = directory.filePath("session");
+  modePath = directory.filePath("mode");
+  writeText(sessionPath, "reconnected");
+  macCommand("expire", "old-session");
+  if (readText(sessionPath) != "reconnected")
+    return 6;
+  writeText(modePath, "on");
+  macCommand("expire", "reconnected");
+  if (QFileInfo::exists(sessionPath))
+    return 7;
+  writeText(modePath, "off");
+  macCommand("start");
+  return QFileInfo::exists(sessionPath) ? 8 : 0;
 }
