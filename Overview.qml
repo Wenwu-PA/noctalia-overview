@@ -22,19 +22,7 @@ Rectangle {
     property string failure
     property bool opened: false
     color: "transparent"
-    Image {
-        anchors.fill: parent
-        source: wallpaperUrl
-        fillMode: Image.PreserveAspectCrop
-        sourceSize: Qt.size(root.width, root.height)
-        smooth: true
-        asynchronous: true
-    }
-    Rectangle {
-        anchors.fill: parent
-        color: Qt.alpha(theme.scrim || "#000000", 0.32)
-        MouseArea { anchors.fill: parent; onClicked: root.dismiss() }
-    }
+    MouseArea { anchors.fill: parent; onClicked: root.dismiss() }
     WheelHandler {
         id: wheel
         property real delta: 0
@@ -94,8 +82,19 @@ Rectangle {
         width: Math.min(root.width * 0.89, 2050)
         height: Math.min(root.height * 0.84, 1320)
         radius: 26
-        color: Qt.alpha(root.surface, 0.64)
-        border.color: Qt.alpha(root.ink, 0.12)
+        color: "transparent"
+        Image {
+            anchors.fill: parent
+            source: wallpaperUrl ? wallpaperUrl + "/" + shell.radius : ""
+            sourceSize: Qt.size(width, height)
+            asynchronous: true
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: shell.radius
+            color: Qt.alpha(root.surface, 0.64)
+            border.color: Qt.alpha(root.ink, 0.12)
+        }
         scale: root.opened ? 1 : 0.95
         Behavior on scale { NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
         MouseArea { anchors.fill: parent }
@@ -337,7 +336,8 @@ Rectangle {
     }
     }
     Rectangle {
-        anchors.fill: parent
+        anchors.fill: shell
+        radius: shell.radius
         color: Qt.alpha(root.surface, 1)
         visible: !!root.enlarged
         Preview {

@@ -203,7 +203,7 @@ class Wallpaper : public QQuickImageProvider {
 public:
   explicit Wallpaper(QString file)
       : QQuickImageProvider(Image), path(std::move(file)) {}
-  QImage requestImage(const QString &, QSize *size,
+  QImage requestImage(const QString &id, QSize *size,
                       const QSize &requested) override {
     QImageReader reader(path);
     auto target = reader.size();
@@ -223,8 +223,24 @@ public:
                       Qt::SmoothTransformation)
               .scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
-    *size = image.size();
-    return image;
+    QImage panel(requested, QImage::Format_ARGB32_Premultiplied);
+    panel.fill(Qt::transparent);
+    QPainter painter(&panel);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    const qreal radius = id.section('/', -1).toDouble();
+    QBrush brush(image);
+    const qreal scale = qMax(qreal(panel.width()) / image.width(),
+                             qreal(panel.height()) / image.height());
+    QTransform transform;
+    transform.translate((panel.width() - image.width() * scale) / 2,
+                        (panel.height() - image.height() * scale) / 2);
+    brush.setTransform(transform.scale(scale, scale));
+    painter.setBrush(brush);
+    painter.setPen(Qt::NoPen);
+    painter.drawRoundedRect(panel.rect(), radius, radius);
+    painter.end();
+    *size = panel.size();
+    return panel;
   }
 };
 
