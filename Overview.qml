@@ -68,7 +68,7 @@ Rectangle {
     }
     function track(position) {
         cursor = position
-        destination = hit(monitors, position) || hit(workspaces, position)
+        destination = hit(monitors, position)
     }
     function cancelMove() {
         floatingPreview.copyPreview(null)
@@ -105,7 +105,6 @@ Rectangle {
     function outputColor(name) {
         return [accent, theme.tertiary || "#b3dba0", theme.secondary || "#ffbfad"][outputs.indexOf(name) % 3]
     }
-    property string selectedSpace
     property string failure
     property bool opened: false
     color: "transparent"
@@ -123,7 +122,6 @@ Rectangle {
             const screens = [""].concat(root.outputs)
             const index = screens.indexOf(root.monitor)
             root.monitor = screens[(index + (delta < 0 ? 1 : -1) + screens.length) % screens.length]
-            root.selectedSpace = ""
             delta = 0
             cooldown.start()
         }
@@ -215,7 +213,7 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                text: root.moving ? (root.destination ? "Перенести → " + root.destination.text : "Перетащите на экран или номер стола") : root.notice
+                text: root.moving ? (root.destination ? "Перенести → " + root.destination.text : "Перетащите на нужный экран") : root.notice
                 elide: Text.ElideRight
                 color: root.accent
             }
@@ -271,8 +269,8 @@ Rectangle {
             MonitorPill {
                 objectName: "all-outputs"
                 text: "Все экраны"
-                chosen: !root.monitor && !root.selectedSpace
-                onClicked: { root.monitor = ""; root.selectedSpace = "" }
+                chosen: !root.monitor
+                onClicked: root.monitor = ""
             }
             Repeater {
                 id: monitors
@@ -289,7 +287,6 @@ Rectangle {
                     ToolTip.text: "Перетащите окно сюда · Стол " + root.active[modelData]
                     onClicked: {
                         root.monitor = chosen ? "" : modelData
-                        root.selectedSpace = ""
                     }
                 }
             }
@@ -300,8 +297,7 @@ Rectangle {
             Layout.fillWidth: true
             clip: true
             readonly property var model: root.cards.map((c, i) => i).filter(i =>
-                (!root.monitor || root.cards[i].monitorName === root.monitor) &&
-                (!root.selectedSpace || root.cards[i].ws === root.selectedSpace))
+                !root.monitor || root.cards[i].monitorName === root.monitor)
             readonly property int count: model.length
             property int currentIndex: 0
             onModelChanged: currentIndex = 0
@@ -506,6 +502,20 @@ Rectangle {
                                 onObjectRemoved: (index, item) => moveMenu.removeItem(item)
                             }
                         }
+                        Menu {
+                            id: spaceMenu
+                            title: "Перенести на стол"
+                            Instantiator {
+                                model: spaces
+                                delegate: MenuItem {
+                                    required property string modelData
+                                    text: "Стол " + modelData
+                                    onTriggered: Qt.callLater(root.moveWindow, card.client, "drop", modelData)
+                                }
+                                onObjectAdded: (index, item) => spaceMenu.insertItem(index, item)
+                                onObjectRemoved: (index, item) => spaceMenu.removeItem(item)
+                            }
+                        }
                         MenuItem { text: "Увеличить"; onTriggered: root.enlarged = card.client }
                         MenuItem { text: "Вернуть окно"; onTriggered: root.act("restore",card.client) }
                         MenuItem { enabled: remote; text: "Забрать окна стола"; onTriggered: root.act("group",card.client) }
@@ -513,26 +523,6 @@ Rectangle {
                 }
             }
         }
-        }
-        Flow {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.maximumWidth: shell.width-32
-            spacing: 4
-            Repeater {
-                id: workspaces
-                model: spaces
-                delegate: Pill {
-                    required property string modelData
-                    id: spaceButton
-                    objectName: "space-" + modelData
-                    property string kind: "drop"
-                    text: modelData
-                    chosen: root.moving ? root.destination === spaceButton : root.selectedSpace === modelData
-                    horizontalPadding: 14
-                    onClicked: { root.monitor = ""; root.selectedSpace = chosen ? "" : modelData }
-
-                }
-            }
         }
     }
     }

@@ -404,7 +404,10 @@ int watch() {
 #include "test.inc"
 int main(int argc, char **argv) {
   try {
-    if (argc > 1 && QString(argv[1]) != "--demo") {
+    const QString option = argc > 1 ? QString(argv[1]) : QString();
+    const bool canvas = option == "--canvas" || option == "--canvas-demo";
+    const bool demo = option == "--demo" || option == "--canvas-demo";
+    if (argc > 1 && !canvas && !demo) {
       QCoreApplication app(argc, argv);
       QString mode = argv[1];
       if (mode == "--mac-start" || mode == "--mac-end") {
@@ -431,7 +434,6 @@ int main(int argc, char **argv) {
       }
       return 2;
     }
-    bool demo = argc > 1;
     QGuiApplication app(argc, argv);
     if (QIcon::themeName().isEmpty())
       QIcon::setThemeName("breeze");
@@ -545,13 +547,13 @@ int main(int argc, char **argv) {
     view.setColor(Qt::transparent);
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.setSource(
-        QUrl::fromLocalFile(app.applicationDirPath() + "/Overview.qml"));
+        QUrl::fromLocalFile(app.applicationDirPath() + (canvas ? "/CanvasPrototype.qml" : "/Overview.qml")));
     if (view.status() != QQuickView::Ready)
       return 1;
     view.show();
     if (demo)
       QTimer::singleShot(650, [&] {
-        app.exit(view.grabWindow().save("build/demo.png") ? 0 : 1);
+        app.exit(view.grabWindow().save(canvas ? "build/canvas.png" : "build/demo.png") ? 0 : 1);
       });
     return app.exec();
   } catch (QString e) {
