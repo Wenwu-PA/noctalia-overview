@@ -14,7 +14,7 @@ Rectangle {
     property color panel: theme.surface_container_high || "#292534"
     property color surface: theme.surface_container || "#191622"
     property bool canvas: startCanvas
-    readonly property bool menuOpen: windowMenu.visible || collectMenu.visible || modes.visible
+    readonly property bool menuOpen: collectMenu.visible || modes.visible
     readonly property bool overview: !canvas
     property var spaces: initialSpaces
     property string mode: displayMode
@@ -26,6 +26,8 @@ Rectangle {
     readonly property var outputs: Object.keys(active).sort()
     property var moving: null
     property var destination: null
+    property var hoveredOutput: null
+    property var previousWindow: null
     property point cursor
     property bool busy: false
     property var demoHomes: null
@@ -35,6 +37,7 @@ Rectangle {
         busy = true
         notice = action === "all" ? "Собираю окна…" : action === "restore" ? "Возвращаю окна…" : "Переношу окна…"
         clearNotice.stop()
+        previousWindow = null
         if (demo) {
             if (action === "group") {
                 if (!demoHomes) demoHomes = cards
@@ -64,7 +67,7 @@ Rectangle {
         id: pendingRefresh
         interval: 180
         onTriggered: {
-            if (root.moving || root.busy || windowMenu.visible) restart()
+            if (root.moving || root.busy || root.menuOpen) restart()
             else root.applyState(backend.snapshot())
         }
     }
@@ -82,7 +85,7 @@ Rectangle {
     }
     property string notice
     function label(name) {
-        return name === remoteOutput ? "MacBook" : name
+        return name === remoteOutput ? "Виртуальный" : name
     }
     function hit(repeater, position) {
         for (let i = 0; i < repeater.count; ++i) {
@@ -94,12 +97,20 @@ Rectangle {
     }
     function track(position) {
         cursor = position
-        destination = hit(monitors, position)
+        const output = hit(monitors, position)
+        if (output) hoveredOutput = output
+        destination = output || (hoveredOutput ? hit(workspaceTargets, position) : null)
+        if (hoveredOutput && !destination) {
+            const local = workspaceStrip.mapFromItem(root, position.x, position.y)
+            if (local.y > workspaceStrip.height + 16 || local.y < -60)
+                hoveredOutput = null
+        }
     }
     function cancelMove() {
         floatingPreview.copyPreview(null)
         moving = null
         destination = null
+        hoveredOutput = null
     }
     function moveWindow(client, kind, target) {
         failure = ""
@@ -107,7 +118,7 @@ Rectangle {
         if (demo) {
             if (!demoHomes) demoHomes = cards
             const ws = kind === "monitor" ? active[target] : target
-            const output = kind === "monitor" ? target : cards.find(c => c.ws === ws)?.monitorName
+            const output = kind === "monitor" ? target : outputs.find(name => spaces[name]?.includes(ws))
             cards = cards.map(c => c.pid === client.pid ? Object.assign({}, c, {ws: ws, monitorName: output}) : c)
             result = cards.find(c => c.pid === client.pid)
         } else {
@@ -120,13 +131,18 @@ Rectangle {
             applyState(snapshot)
             result = cards.find(c => c.address === client.address && c.pid === client.pid)
         }
-        if (!failure && result) {
+        if (!failure && result && result.ws !== client.ws) {
+            previousWindow = client
             notice = label(result.monitorName) + "  ·  Стол " + result.ws
             clearNotice.restart()
         }
         if (!canvas) grid.forceActiveFocus()
     }
-    Timer { id: clearNotice; interval: 1800; onTriggered: root.notice = "" }
+    Timer {
+        id: clearNotice
+        interval: 5000
+        onTriggered: { root.notice = ""; root.previousWindow = null }
+    }
     function outputColor(name) {
         return [accent, theme.tertiary || "#b3dba0", theme.secondary || "#ffbfad"][outputs.indexOf(name) % 3]
     }
@@ -315,13 +331,16 @@ Rectangle {
                     }
                 }
                 Pill {
-                    text: "Mac  ·  " + (root.mode === "auto" ? "Авто" : root.mode === "on" ? "Вкл" : "Выкл")
+                    text: "⚙"
+                    Accessible.name: "Виртуальный экран"
+                    ToolTip.visible: hovered && !modes.visible
+                    ToolTip.text: "Виртуальный экран"
                     onClicked: modes.popup()
                     Menu {
                         id: modes
-                        MenuItem { text: "Авто · Sunshine"; onTriggered: root.act("display", null, "auto") }
-                        MenuItem { text: "Включить экран"; onTriggered: root.act("display", null, "on") }
-                        MenuItem { text: "Вернуть окна и выключить"; onTriggered: root.act("display", null, "off") }
+                        MenuItem { checkable: true; checked: root.mode === "auto"; text: "Авто · Sunshine"; onTriggered: root.act("display", null, "auto") }
+                        MenuItem { checkable: true; checked: root.mode === "on"; text: "Включить виртуальный экран"; onTriggered: root.act("display", null, "on") }
+                        MenuItem { checkable: true; checked: root.mode === "off"; text: "Вернуть окна и выключить"; onTriggered: root.act("display", null, "off") }
                     }
                 }
                 Pill { text: "✕"; onClicked: root.dismiss() }
@@ -343,7 +362,7 @@ Rectangle {
                     MonitorPill {
                         objectName: "all-outputs"
                         text: "Все экраны"
-                        chosen: !root.monitor
+                        chosen: !root.monitor && !root.moving
                         onClicked: root.monitor = ""
                     }
                     Repeater {
@@ -356,7 +375,7 @@ Rectangle {
                             objectName: "monitor-" + modelData
                             property string kind: "monitor"
                             text: root.label(modelData) + "  ·  Стол " + root.active[modelData]
-                            chosen: root.moving ? root.destination === outputButton : root.monitor === modelData
+                            chosen: root.moving ? root.hoveredOutput === outputButton : root.monitor === modelData
                             ToolTip.visible: hovered && !root.moving
                             ToolTip.text: "Перетащите окно сюда · Стол " + root.active[modelData]
                             onClicked: {
@@ -372,14 +391,6 @@ Rectangle {
             Layout.fillWidth: true
             visible: outputBar.compact
             implicitHeight: outputBar.implicitHeight
-        }
-        Text {
-            Layout.fillWidth: true
-            visible: text.length > 0
-            horizontalAlignment: Text.AlignHCenter
-            text: root.moving ? (root.destination ? "Перенести → " + root.destination.text : "Перетащите на нужный экран") : root.notice
-            elide: Text.ElideRight
-            color: root.accent
         }
         Text { visible: !!root.failure; text: root.failure; color: theme.error || "salmon" }
         Item {
@@ -568,15 +579,14 @@ Rectangle {
                                 root.track(mapToItem(root, mouse.x, mouse.y))
                                 const target = root.destination
                                 const client = root.moving
-                                root.cancelMove()
                                 if (target) Qt.callLater(root.moveWindow, client, target.kind, target.modelData)
+                                root.cancelMove()
                             }
                             Qt.callLater(() => tracking = false)
                         }
                         onClicked: mouse => {
                             if (tracking) return
-                            if (mouse.button === Qt.MiddleButton) root.enlarged = card.client
-                            else if (mouse.button === Qt.RightButton) root.showMenu(card.client)
+                            if (mouse.button !== Qt.LeftButton) root.enlarged = card.client
                             else root.act((mouse.modifiers & Qt.ShiftModifier) ? "group" : "pick",card.client)
                         }
                     }
@@ -587,48 +597,70 @@ Rectangle {
         }
     }
     }
-    function showMenu(client) {
-        windowMenu.client = client
-        windowMenu.popup()
+    Rectangle {
+        id: workspaceStrip
+        z: 8
+        visible: !!root.moving && !!root.hoveredOutput && workspaceTargets.count > 0
+        width: workspaceRow.width + 12
+        height: workspaceRow.height + 10
+        radius: height/2
+        color: root.panel
+        border.color: Qt.alpha(root.ink, 0.18)
+        scale: Math.min(1, (root.width-24)/width)
+        readonly property point anchor: root.hoveredOutput
+            ? root.hoveredOutput.mapToItem(root, root.hoveredOutput.width/2, root.hoveredOutput.height)
+            : Qt.point(0,0)
+        x: Math.max(12, Math.min(root.width-width-12, anchor.x-width/2))
+        y: anchor.y+7
+        Row {
+            id: workspaceRow
+            anchors.centerIn: parent
+            spacing: 4
+            Repeater {
+                id: workspaceTargets
+                model: root.hoveredOutput ? root.spaces[root.hoveredOutput.modelData] || [] : []
+                delegate: Pill {
+                    required property string modelData
+                    property string kind: "drop"
+                    objectName: "workspace-" + modelData
+                    text: /^\d+$/.test(modelData) ? "Стол " + modelData : modelData.replace(/^name:/, "")
+                    chosen: root.destination === this
+                }
+            }
+        }
     }
-    Menu {
-        id: windowMenu
-        property var client
-        Menu {
-            id: moveMenu
-            title: "Перенести на экран"
-            Instantiator {
-                model: root.outputs
-                delegate: MenuItem {
-                    required property string modelData
-                    text: root.label(modelData) + " · Стол " + root.active[modelData]
-                    onTriggered: Qt.callLater(root.moveWindow, windowMenu.client, "monitor", modelData)
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: outputBar.mapToItem(root, 0, outputBar.height).y + 10
+        visible: !root.enlarged && (root.moving ? !root.hoveredOutput : !!root.notice)
+        z: 7
+        width: feedback.width + 24
+        height: feedback.height + 10
+        radius: height/2
+        color: root.panel
+        Row {
+            id: feedback
+            anchors.centerIn: parent
+            spacing: 12
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.moving ? "Перетащите окно на нужный экран" : root.notice
+                color: root.ink
+            }
+            Pill {
+                objectName: "undo-move"
+                text: "Отменить"
+                visible: !root.moving && !!root.previousWindow && !root.busy
+                chosen: true
+                onClicked: {
+                    const previous = root.previousWindow
+                    const current = root.cards.find(c => c.address === previous.address && c.pid === previous.pid)
+                    if (current) root.moveWindow(current, "drop", previous.ws)
+                    root.previousWindow = null
+                    root.notice = ""
                 }
-                onObjectAdded: (index, item) => moveMenu.insertItem(index, item)
-                onObjectRemoved: (index, item) => moveMenu.removeItem(item)
             }
         }
-        Menu {
-            id: spaceMenu
-            title: "Перенести на стол"
-            Instantiator {
-                model: spaces
-                delegate: MenuItem {
-                    required property string modelData
-                    text: "Стол " + modelData
-                    onTriggered: Qt.callLater(root.moveWindow, windowMenu.client, "drop", modelData)
-                }
-                onObjectAdded: (index, item) => spaceMenu.insertItem(index, item)
-                onObjectRemoved: (index, item) => spaceMenu.removeItem(item)
-            }
-        }
-        MenuItem {
-            text: "Открыть на " + root.label(currentOutput)
-            onTriggered: root.act("pick", windowMenu.client)
-        }
-        MenuItem { text: "Увеличить"; onTriggered: root.enlarged = windowMenu.client }
-        MenuItem { text: "Вернуть окно"; onTriggered: root.act("restore",windowMenu.client) }
-        MenuItem { text: "Забрать окна стола на " + root.label(currentOutput); onTriggered: root.act("group",windowMenu.client) }
     }
     Rectangle {
         visible: !!root.moving && !root.canvas
@@ -636,7 +668,7 @@ Rectangle {
         width: 220
         height: floatingPreview.hasContent ? 162 : 46
         x: Math.max(0, Math.min(root.width - width, root.cursor.x - width/2))
-        y: root.cursor.y < root.height/2 ? root.cursor.y + 20 : root.cursor.y - height - 20
+        y: root.cursor.y < root.height/2 ? root.cursor.y + (root.hoveredOutput ? 80 : 20) : root.cursor.y - height - 20
         color: root.panel
         radius: 15
         border.color: root.accent

@@ -318,9 +318,8 @@ Item {
                             root.host.track(point)
                             const target = root.host.destination
                             if (target) {
-                                const output = target.modelData
+                                Qt.callLater(root.host.moveWindow, tile.client, target.kind, target.modelData)
                                 root.cancelDrag()
-                                Qt.callLater(root.host.moveWindow, tile.client, "monitor", output)
                             } else if (point.y < 115 || point.y > root.height-85 ||
                                        point.x < 0 || point.x > root.width) {
                                 root.cancelDrag()
@@ -332,8 +331,7 @@ Item {
                         }
                         onClicked: mouse => {
                             if (tracking) return
-                            if (mouse.button === Qt.RightButton) root.host.showMenu(tile.client)
-                            else if (mouse.button === Qt.MiddleButton) root.host.enlarged = tile.client
+                            if (mouse.button !== Qt.LeftButton) root.host.enlarged = tile.client
                             else if ((mouse.modifiers & Qt.ShiftModifier)) root.host.act("group",tile.client)
                         }
                         onDoubleClicked: mouse => {
@@ -367,7 +365,6 @@ Item {
                 spacing: 4
                 Tool { text: "Все окна"; onClicked: root.fit() }
                 Tool { text: "Упорядочить"; onClicked: root.arrange() }
-                Tool { objectName: "canvas-actions"; text: "Действия"; enabled: root.matching.length > 0; onClicked: root.host.showMenu(root.cards[root.selected]) }
                 Tool { text: "Открыть   ↵"; highlighted: true; enabled: root.matching.length>0; onClicked: root.activate() }
                 Tool { text: "✕"; onClicked: Qt.quit() }
             }
