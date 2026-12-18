@@ -36,6 +36,8 @@ class ScreencopyView : public QQuickPaintedItem {
                             result.flip(Qt::Vertical);
                     }
                     view->setImplicitSize(width, height);
+                    // Keep the preview texture stable while its tile is animated.
+                    view->setTextureSize(result.size());
                     view->picture = result;
                     view->update();
                     emit view->contentChanged();

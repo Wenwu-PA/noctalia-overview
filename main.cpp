@@ -145,14 +145,15 @@ void transfer(QString action, QString address = {}, QString destination = {},
     throw QString("Перенос уже выполняется");
   Desktop desk;
   QString targetMonitor;
-  if (action == "monitor") {
+  if (action == "monitor" || action == "all") {
     targetMonitor = destination;
     destination = desk.active.value(targetMonitor).toString();
-    if (destination.isEmpty() || address.isEmpty())
+    if (destination.isEmpty() || (action == "monitor" && address.isEmpty()))
       throw QString("Экран отключён или рабочий стол недоступен");
-    action = "drop";
+    if (action == "monitor")
+      action = "drop";
   }
-  bool restore = action == "restore";
+  bool restore = action == "restore" || action == "remoteRestore";
   if (action == "disconnect") {
     if (desk.remoteId >= 0)
       return;
@@ -183,6 +184,8 @@ void transfer(QString action, QString address = {}, QString destination = {},
     bool same =
         entry["pid"] == c["pid"] && entry["initialClass"] == c["initialClass"];
     if (restore) {
+      if (action != "restore" && !entry["remote"].toBool(true))
+        continue;
       if (!same || !desk.names.values().contains(entry["monitor"].toString()))
         continue;
       dest = entry["home"].toString();
@@ -191,13 +194,18 @@ void transfer(QString action, QString address = {}, QString destination = {},
     if (dest.isEmpty())
       throw QString("Виртуальный экран недоступен");
     if (origin != dest) {
-      if (!restore && dest == desk.target &&
-          c["monitor"].toInt() != desk.remoteId && !same) {
-        records[key] =
-            QJsonObject{{"pid", c["pid"]},
-                        {"initialClass", c["initialClass"]},
-                        {"home", origin},
-                        {"monitor", desk.names.value(c["monitor"].toInt())}};
+      const bool toMac = dest == desk.target && desk.remoteId >= 0;
+      if (!restore && (action == "all" || toMac)) {
+        if (!same) {
+          records[key] =
+              QJsonObject{{"pid", c["pid"]},
+                          {"initialClass", c["initialClass"]},
+                          {"home", origin},
+                          {"monitor", desk.names.value(c["monitor"].toInt())}};
+        }
+        auto record = records[key].toObject();
+        record["remote"] = toMac;
+        records[key] = record;
         save(records);
       }
       dispatch("hl.dsp.window.move({ workspace = " + quote(dest) +
@@ -288,6 +296,17 @@ public:
 class Controller : public QObject {
   Q_OBJECT
 public:
+  Q_SIGNAL void batchFinished(QString error, QVariantMap state);
+  Q_INVOKABLE void batch(QString action, QString target) {
+    auto worker = QThread::create([this, action, target] {
+      const auto error = act(action, {}, target, 0);
+      emit batchFinished(error, snapshot());
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
+            worker, [worker] { worker->wait(); });
+    worker->start();
+  }
   Q_INVOKABLE QVariantMap snapshot() {
     try {
       Desktop d;

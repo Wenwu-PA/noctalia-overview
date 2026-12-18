@@ -20,6 +20,40 @@ Rectangle {
     property var moving: null
     property var destination: null
     property point cursor
+    property bool busy: false
+    property var demoHomes: null
+    function batch(action, target) {
+        if (busy) return
+        failure = ""
+        busy = true
+        notice = action === "all" ? "Собираю окна…" : "Возвращаю окна…"
+        clearNotice.stop()
+        if (demo) {
+            if (action === "all") {
+                if (!demoHomes) demoHomes = cards
+                cards = cards.map(c => Object.assign({}, c, {monitorName: target, ws: active[target]}))
+            } else if (demoHomes) {
+                cards = demoHomes
+                demoHomes = null
+            }
+            finishBatch("", {cards: cards, active: active})
+        } else backend.batch(action, target || "")
+    }
+    function finishBatch(error, state) {
+        busy = false
+        failure = error || state.error || ""
+        if (!state.error) {
+            active = state.active
+            cards = state.cards
+            if (monitor && !active[monitor]) monitor = ""
+        }
+        notice = ""
+        grid.forceActiveFocus()
+    }
+    Connections {
+        target: backend
+        function onBatchFinished(error, state) { root.finishBatch(error, state) }
+    }
     property string notice
     function label(name) {
         return name === "HEADLESS-MAC" ? "MacBook" : name
@@ -65,7 +99,7 @@ Rectangle {
             notice = label(result.monitorName) + "  ·  Стол " + result.ws
             clearNotice.restart()
         }
-        search.forceActiveFocus()
+        grid.forceActiveFocus()
     }
     Timer { id: clearNotice; interval: 1800; onTriggered: root.notice = "" }
     function outputColor(name) {
@@ -80,7 +114,7 @@ Rectangle {
         id: wheel
         property real delta: 0
         target: null
-        enabled: !root.enlarged && !root.moving
+        enabled: !root.enlarged && !root.moving && !root.busy
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: event => {
             delta += event.angleDelta.y || event.pixelDelta.y
@@ -100,9 +134,10 @@ Rectangle {
     Behavior on opacity { NumberAnimation { duration: 165 } }
     Component.onCompleted: {
         opened = true
-        search.forceActiveFocus()
+        grid.forceActiveFocus()
     }
     function dismiss() {
+        if (busy) return
         opened = false
         exitTimer.start()
     }
@@ -116,14 +151,19 @@ Rectangle {
     component Pill: Button {
         id: pill
         property bool chosen: false
+        focusPolicy: Qt.NoFocus
+        scale: down ? 0.96 : 1
+        Behavior on scale { NumberAnimation { duration: 135; easing.type: Easing.OutCubic } }
         padding: 7
         horizontalPadding: 13
         background: Rectangle {
             radius: height / 2
+            Behavior on color { ColorAnimation { duration: 145 } }
             color: pill.chosen ? root.accent : pill.hovered || pill.down ? Qt.alpha(root.accent, 0.18) : "transparent"
         }
         contentItem: Text {
             text: pill.text
+            Behavior on color { ColorAnimation { duration: 145 } }
             color: pill.chosen ? (theme.on_primary || "#171329") : root.ink
             font.pixelSize: 15
             horizontalAlignment: Text.AlignHCenter
@@ -152,29 +192,13 @@ Rectangle {
         Behavior on scale { NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
         MouseArea { anchors.fill: parent }
     ColumnLayout {
+        enabled: !root.busy
         anchors.fill: parent
         anchors.margins: 14
         spacing: 6
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            TextField {
-                id: search
-                Layout.fillWidth: true
-                Layout.maximumWidth: 320
-                Layout.minimumWidth: 70
-                placeholderText: "Поиск окон"
-                placeholderTextColor: root.muted
-                color: root.ink
-                font.pixelSize: 15
-                padding: 9
-                leftPadding: 16
-                background: Rectangle { radius: height/2; color: Qt.alpha(root.ink, 0.07) }
-                onAccepted: if (grid.count) root.act("pick",grid.model[grid.currentIndex])
-                Keys.onDownPressed: grid.moveCurrentIndexDown()
-                Keys.onUpPressed: grid.moveCurrentIndexUp()
-                Keys.onTabPressed: grid.currentIndex = (grid.currentIndex+1)%Math.max(grid.count,1)
-            }
             Text {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
@@ -190,8 +214,28 @@ Rectangle {
                 Row {
                     id: actions
                     anchors.centerIn: parent
-            Pill { visible: remote; text: "Собрать все"; onClicked: root.act("all") }
-            Pill { text: "Вернуть все"; onClicked: root.act("restore") }
+                    Pill {
+                        objectName: "collect"
+                        text: root.monitor ? "Собрать на " + root.label(root.monitor) : "Собрать все  ▾"
+                        onClicked: {
+                            if (root.monitor) root.batch("all", root.monitor)
+                            else collectMenu.popup()
+                        }
+                        Menu {
+                            id: collectMenu
+                            Instantiator {
+                                model: root.outputs
+                                delegate: MenuItem {
+                                    required property string modelData
+                                    text: root.label(modelData) + " · Стол " + root.active[modelData]
+                                    onTriggered: root.batch("all", modelData)
+                                }
+                                onObjectAdded: (index, item) => collectMenu.insertItem(index, item)
+                                onObjectRemoved: (index, item) => collectMenu.removeItem(item)
+                            }
+                        }
+                    }
+                    Pill { objectName: "restore"; text: "Вернуть все"; onClicked: root.batch("restore") }
                 }
             }
             Pill {
@@ -244,14 +288,28 @@ Rectangle {
                 }
             }
         }
-        GridView {
+        Item {
             id: grid
             Layout.fillHeight: true
             Layout.fillWidth: true
             clip: true
-            model: cards.filter(c => (!root.monitor || c.monitorName === root.monitor) && (!root.selectedSpace || c.ws === root.selectedSpace) && [c.title,c.class,c.monitorName,c.ws].join(" ").toLowerCase().includes(search.text.toLowerCase()))
-            onModelChanged: currentIndex = count ? 0 : -1
-            interactive: false
+            readonly property var model: root.cards.map((c, i) => i).filter(i =>
+                (!root.monitor || root.cards[i].monitorName === root.monitor) &&
+                (!root.selectedSpace || root.cards[i].ws === root.selectedSpace))
+            readonly property int count: model.length
+            property int currentIndex: 0
+            onModelChanged: currentIndex = 0
+            function step(delta) {
+                if (count) currentIndex = (currentIndex + delta + count) % count
+            }
+            Keys.onLeftPressed: step(-1)
+            Keys.onRightPressed: step(1)
+            Keys.onTabPressed: step(1)
+            Keys.onBacktabPressed: step(-1)
+            Keys.onDownPressed: step(columns)
+            Keys.onUpPressed: step(-columns)
+            Keys.onReturnPressed: if (count) root.act("pick", root.cards[model[currentIndex]])
+            Keys.onEnterPressed: if (count) root.act("pick", root.cards[model[currentIndex]])
             readonly property int columns: {
                 let bestArea = -1, best = 1
                 for (let n = 1; n <= count; ++n) {
@@ -265,31 +323,56 @@ Rectangle {
                 }
                 return best
             }
-            cellWidth: Math.max(1, Math.floor(width / columns))
-            cellHeight: Math.max(1, Math.floor(height / Math.max(1, Math.ceil(count / columns))))
+            readonly property real cellWidth: Math.max(1, Math.floor(width / columns))
+            readonly property real cellHeight: Math.max(1, Math.floor(height / Math.max(1, Math.ceil(count / columns))))
             readonly property int gap: Math.min(9, cellHeight * 0.05, cellWidth * 0.04)
             Text { anchors.centerIn: parent; visible: !grid.count; text: "Окна не найдены"; color: root.muted }
-            delegate: Item {
-                id: tile
-                required property var modelData
-                required property int index
-                width: grid.cellWidth
-                height: grid.cellHeight
+            // Keep each capture alive across filters and animate its position.
+            Repeater {
+                model: root.cards.length
+                delegate: Item {
+                    id: tile
+                    required property int index
+                    readonly property var modelData: root.cards[index]
+                    readonly property int slot: grid.model.indexOf(index)
+                    readonly property bool selected: slot === grid.currentIndex
+                    readonly property int row: Math.floor(Math.max(slot, 0) / grid.columns)
+                    readonly property int rowCount: Math.min(grid.columns, grid.count - row * grid.columns)
+                    enabled: slot >= 0
+                    visible: opacity > 0
+                    opacity: slot >= 0 ? 1 : 0
+                    scale: slot >= 0 ? 1 : 0.92
+                    z: selected ? 1 : 0
+                    property bool ready: false
+                    Component.onCompleted: ready = true
+                    x: slot < 0 ? lastX : (slot % grid.columns + (grid.columns - rowCount)/2) * grid.cellWidth
+                    y: slot < 0 ? lastY : row * grid.cellHeight
+                    property real lastX: 0
+                    property real lastY: 0
+                    onXChanged: if (slot >= 0) lastX = x
+                    onYChanged: if (slot >= 0) lastY = y
+                    width: grid.cellWidth
+                    height: grid.cellHeight
+                    Behavior on opacity { NumberAnimation { duration: 155; easing.type: Easing.InOutQuad } }
+                    Behavior on scale { NumberAnimation { duration: 215; easing.type: Easing.OutCubic } }
+                    Behavior on x { enabled: tile.ready && tile.enabled; NumberAnimation { duration: 245; easing.type: Easing.OutCubic } }
+                    Behavior on y { enabled: tile.ready && tile.enabled; NumberAnimation { duration: 245; easing.type: Easing.OutCubic } }
+                    Behavior on width { enabled: tile.ready; NumberAnimation { duration: 245; easing.type: Easing.OutCubic } }
+                    Behavior on height { enabled: tile.ready; NumberAnimation { duration: 245; easing.type: Easing.OutCubic } }
                 Rectangle {
                     id: card
-                    property real offset: grid.count - tile.index + tile.index % grid.columns < grid.columns
-                        ? (grid.columns - grid.count % grid.columns) * grid.cellWidth / 2 : 0
-                    x: grid.gap + offset; y: grid.gap
+                    x: grid.gap; y: grid.gap
                     width: tile.width-2*grid.gap
                     height: tile.height-2*grid.gap
                     radius: Math.min(18, height/6)
-                    color: Qt.alpha(tile.GridView.isCurrentItem ? (theme.surface_container_highest || root.panel) : root.panel, 1)
+                    color: Qt.alpha(tile.selected ? (theme.surface_container_highest || root.panel) : root.panel, 1)
+                    Behavior on color { ColorAnimation { duration: 155 } }
                     border.color: root.accent
                     scale: pointer.containsMouse ? 1 + Math.min(0.018, grid.gap/Math.max(width,height)) : 1
                     Behavior on scale { NumberAnimation { duration: 125; easing.type: Easing.OutCubic } }
                     property var client: tile.modelData
                     objectName: "window-" + tile.index
-                    border.width: tile.GridView.isCurrentItem || (root.moving && pointer.tracking) ? 2 : 0
+                    border.width: tile.selected || (root.moving && pointer.tracking) ? 2 : 0
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.margins: Math.min(10, card.height/12)
@@ -363,7 +446,7 @@ Rectangle {
                         property point origin
                         property bool tracking: false
                         cursorShape: tracking ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                        onEntered: if (!root.moving) grid.currentIndex = tile.index
+                        onEntered: if (!root.moving) grid.currentIndex = tile.slot
                         onPressed: mouse => {
                             tracking = false
                             origin = mapToItem(root, mouse.x, mouse.y)
@@ -424,6 +507,7 @@ Rectangle {
                 }
             }
         }
+        }
         Flow {
             Layout.alignment: Qt.AlignHCenter
             Layout.maximumWidth: shell.width-32
@@ -480,7 +564,11 @@ Rectangle {
         anchors.fill: shell
         radius: shell.radius
         color: Qt.alpha(root.surface, 1)
-        visible: !!root.enlarged
+        visible: opacity > 0
+        opacity: root.enlarged ? 1 : 0
+        scale: root.enlarged ? 1 : 0.96
+        Behavior on opacity { NumberAnimation { duration: 155 } }
+        Behavior on scale { NumberAnimation { duration: 205; easing.type: Easing.OutCubic } }
         Preview {
             anchors.centerIn: parent
             property real ratio: implicitHeight ? implicitWidth/implicitHeight : 1.6

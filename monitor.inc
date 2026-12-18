@@ -41,7 +41,7 @@ void setMacDisplay(bool enable) {
       return;
     if (desk.monitors.size() < 2)
       throw QString("Нет другого экрана");
-    transfer("restore");
+    transfer("remoteRestore");
     hyprctl({"output", "remove", screenName});
     if (Desktop().remoteId >= 0)
       throw QString("Экран остался включён");

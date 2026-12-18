@@ -40,6 +40,21 @@ int selfTest() {
       return "ok";
     return "bad command";
   };
+  current = 11;
+  transfer("all", {}, "HDMI-A-1");
+  if (current != 8 || load(journal).isEmpty())
+    return 13;
+  transfer("remoteRestore");
+  if (current != 8 || load(journal).isEmpty()) return 16;
+  transfer("restore");
+  if (current != 11 || !load(journal).isEmpty())
+    return 14;
+  current = 8;
+  transfer("all", {}, screenName);
+  transfer("all", {}, "HDMI-A-1");
+  transfer("restore");
+  if (current != 8 || !load(journal).isEmpty())
+    return 15;
   transfer("monitor", "0xabc", screenName, pid);
   if (current != 11 || load(journal).isEmpty())
     return 9;
