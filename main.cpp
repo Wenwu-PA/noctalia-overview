@@ -8,6 +8,8 @@
 #include <QQmlEngine>
 #include <QQuickPaintedItem>
 #include <QQuickView>
+#include <QQuickImageProvider>
+#include <QIcon>
 #include <QScreen>
 #include <QtCore>
 #include <QtGui/qguiapplication_platform.h>
@@ -191,6 +193,18 @@ void transfer(QString action, QString address = {}, QString destination = {},
       dispatch("hl.dsp.focus({ " + selector + " })");
   }
 }
+class AppIcons : public QQuickImageProvider {
+public:
+  AppIcons() : QQuickImageProvider(Pixmap) {}
+  QPixmap requestPixmap(const QString &id, QSize *size, const QSize &) override {
+    auto icon = QIcon::fromTheme(id, QIcon::fromTheme(id.toLower(),
+                QIcon::fromTheme("application-x-executable")));
+    auto pixmap = icon.pixmap(96, 96);
+    *size = pixmap.size();
+    return pixmap;
+  }
+};
+
 class Controller : public QObject {
   Q_OBJECT
 public:
@@ -258,17 +272,19 @@ int main(int argc, char **argv) {
     }
     bool demo = argc > 1;
     QGuiApplication app(argc, argv);
+    if (QIcon::themeName().isEmpty()) QIcon::setThemeName("breeze");
     QCoreApplication::addLibraryPath(app.applicationDirPath() +
                                      "/lib/qt6/plugins");
     QJsonArray cards, spaces;
     QString output;
     bool remote = true;
     if (demo) {
+      const QStringList apps{"firefox", "org.kde.dolphin", "kitty", "code", "steam", "telegram", "discord"};
       for (int i = 1; i <= 11; i++) {
         spaces.append(QString::number(i));
         cards.append(QJsonObject{{"title", "Window " + QString::number(i)},
-                                 {"class", "Terminal"},
-                                 {"monitorName", i < 8 ? "DP-1" : "HDMI-A-1"},
+                                 {"class", apps[(i-1)%apps.size()]},
+                                 {"monitorName", i < 8 ? "DP-1" : i < 11 ? "HDMI-A-1" : "HEADLESS-MAC"},
                                  {"ws", QString::number(i)},
                                  {"pid", i},
                                  {"address", "0x0"}});
@@ -298,6 +314,7 @@ int main(int argc, char **argv) {
     qmlRegisterType<ScreencopyView>("Native", 1, 0, "Preview");
     Controller controller;
     QQuickView view;
+    view.engine()->addImageProvider("apps", new AppIcons);
     QObject::connect(view.engine(), &QQmlEngine::quit, &app,
                      &QCoreApplication::quit);
     if (!demo) {
@@ -322,7 +339,7 @@ int main(int argc, char **argv) {
           app.quit();
       });
     } else
-      view.resize(1280, 800);
+      view.resize(2560, 1664);
     auto ctx = view.rootContext();
     ctx->setContextProperty("backend", &controller);
     ctx->setContextProperty("demo", demo);
