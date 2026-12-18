@@ -2,25 +2,35 @@
 
 Полноэкранный холст с окнами всех мониторов для Hyprland с Lua-конфигурацией. C++23, Qt Quick, LayerShellQt и Hyprland Toplevel Export. Палитра берётся из файла material-widgets-companion/noctalia-palette.json в каталоге конфигурации XDG. При отсутствии файла используется встроенная тема.
 
-## Сборка и запуск
+## Установка
 
-Нужны g++, pkg-config, Qt 6 Base, Declarative, Wayland, LayerShellQt 6, libwayland и wayland-scanner. Для нестандартного расположения LayerShellQt укажите LAYER_PREFIX с каталогами include и lib.
+Распакуйте архив и откройте терминал в распакованном каталоге. Готовая сборка для CachyOS x86_64 проверена с Qt 6.12.1. Для неё нужны Qt 6 Base, Declarative, Wayland и libwayland. На других версиях Qt предпочтительна сборка из исходников.
 
-```sh
-./build.sh
-build/noctalia-overview --test
-build/noctalia-overview --check
-./launch
-```
-
-Сборка встраивает QML в исполняемый файл и проверяет перенос и восстановление окон на тестовых данных. Для проверки жестов и кнопок запустите `./build.sh --test` с установленным Qt 6 Test. Сборка заменяет исполняемый файл после успешного завершения выбранных проверок.
-
-Для установки команды создайте ссылку один раз из корня проекта. Оставьте каталог проекта на месте.
+Для сборки из исходников на Arch Linux и CachyOS установите зависимости.
 
 ```sh
-mkdir -p ~/.local/bin
-ln -s "$PWD/launch" ~/.local/bin/noctalia-overview
+sudo pacman -S --needed base-devel qt6-base qt6-declarative qt6-wayland layer-shell-qt wayland lua
 ```
+
+Запустите установщик от обычного пользователя.
+
+```sh
+./install.sh --hotkey
+```
+
+В архиве исходников установщик сначала запускает `./build.sh --test`. В готовой сборке он проверяет исполняемый файл без компиляции. Установка создаёт команду `~/.local/bin/noctalia-overview` и хранит версии в `${XDG_DATA_HOME:-~/.local/share}/noctalia-overview`. После установки архив и каталог распаковки можно удалить.
+
+Флаг `--hotkey` добавляет **Super + O** в подключённый через require("config.binds") файл `config/binds.lua` каталога Hyprland. Установщик проверяет синтаксис через luac и сохраняет резервную копию. При конфликте или другой структуре конфигурации используйте `./install.sh` без флага и назначьте свободное сочетание вручную.
+
+```lua
+hl.bind("SUPER + O", hl.dsp.exec_cmd("~/.local/bin/noctalia-overview"))
+```
+
+Если сочетание ещё не работает, выполните `hyprctl reload` в терминале Hyprland. Для проверки соединения используйте `~/.local/bin/noctalia-overview --check`. Для удаления уберите добавленную строку привязки, ссылку команды и каталог установленных версий.
+
+## Разработка
+
+Для нестандартного расположения LayerShellQt задайте LAYER_PREFIX с каталогами include и lib. Команда `./build.sh --test` проверяет перенос и восстановление окон на тестовых данных и запускает тесты жестов через Qt Test. Для запуска из рабочего дерева используйте `./launch`.
 
 Команда `noctalia-overview` открывает холст на текущем экране. Повторный запуск на том же экране не создаёт вторую копию. Старые привязки с `--canvas` продолжают работать.
 

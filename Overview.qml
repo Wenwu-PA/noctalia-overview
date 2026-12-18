@@ -204,6 +204,7 @@ Rectangle {
         enabled: !root.busy && !root.enlarged
     }
     ColumnLayout {
+        id: toolbar
         enabled: !root.busy
         anchors.left: parent.left
         anchors.right: parent.right
@@ -321,8 +322,10 @@ Rectangle {
     }
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
-        y: outputBar.mapToItem(root, 0, outputBar.height).y + 10
-        visible: !root.enlarged && (root.moving ? !root.destination : !!root.notice)
+        objectName: "move-feedback"
+        anchors.top: toolbar.bottom
+        anchors.topMargin: 10
+        visible: !root.enlarged && !root.moving && !!root.notice
         z: 7
         width: feedback.width + 24
         height: feedback.height + 10
@@ -334,7 +337,7 @@ Rectangle {
             spacing: 12
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.moving ? "Перетащите окно на нужный экран" : root.notice
+                text: root.notice
                 color: root.ink
             }
             Pill {

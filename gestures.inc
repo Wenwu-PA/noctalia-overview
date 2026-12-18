@@ -52,6 +52,10 @@ QTimer::singleShot(400, [&] {
     auto target = point("monitor-HEADLESS-MAC");
     QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, origin);
     QTest::mouseMove(&view, (origin + target) / 2, 30);
+    QTest::qWait(50);
+    auto feedback = find(find, root, "move-feedback");
+    if (!root->property("moving").isValid() || !feedback || feedback->isVisible())
+      qFatal("unexpected drag feedback");
     QTest::mouseMove(&view, target, 30);
     QTest::qWait(130);
     if (!root->property("destination").value<QObject *>())
