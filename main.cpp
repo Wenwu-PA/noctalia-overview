@@ -1,0 +1,354 @@
+#include "export.h"
+#include "foreign.h"
+#include <LayerShellQt/Window>
+#include <QGuiApplication>
+#include <QLocalSocket>
+#include <QPainter>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickPaintedItem>
+#include <QQuickView>
+#include <QScreen>
+#include <QtCore>
+#include <QtGui/qguiapplication_platform.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <wayland-client.h>
+using Export = hyprland_toplevel_export_manager_v1;
+using Frame = hyprland_toplevel_export_frame_v1;
+static Export *exporter = nullptr;
+static wl_shm *shm = nullptr;
+#include "capture.inc"
+
+void initCapture() {
+  auto *display =
+      qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>()
+          ->display();
+  auto registry = wl_display_get_registry(display);
+  static const wl_registry_listener listener = {
+      [](void *, wl_registry *r, uint32_t id, const char *type,
+         uint32_t version) {
+        if (!strcmp(type, "wl_shm"))
+          shm = (wl_shm *)wl_registry_bind(r, id, &wl_shm_interface, 1);
+        if (!strcmp(type, "hyprland_toplevel_export_manager_v1") &&
+            version >= 2)
+          exporter = (Export *)wl_registry_bind(
+              r, id, &hyprland_toplevel_export_manager_v1_interface, 2);
+      },
+      [](void *, wl_registry *, uint32_t) {}};
+  wl_registry_add_listener(registry, &listener, nullptr);
+  wl_display_roundtrip(display);
+  wl_registry_destroy(registry);
+}
+
+QString base = qEnvironmentVariable("XDG_RUNTIME_DIR") + "/hypr/" +
+               qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+QString screenName = qEnvironmentVariable("OVERVIEW_OUTPUT", "HEADLESS-MAC");
+QString journal = base + "/overview.json";
+QByteArray socketCommand(QString command) {
+  QLocalSocket socket;
+  socket.connectToServer(base + "/.socket.sock");
+  if (!socket.waitForConnected(700))
+    throw QString("Нет соединения с Hyprland");
+  socket.write(command.toUtf8());
+  if (!socket.waitForReadyRead(1200))
+    throw QString("Hyprland не ответил");
+  QByteArray data = socket.readAll();
+  while (socket.state() == QLocalSocket::ConnectedState) {
+    if (!socket.waitForReadyRead(700) &&
+        socket.state() == QLocalSocket::ConnectedState)
+      throw QString("Ошибка чтения IPC");
+    data += socket.readAll();
+  }
+  return data.trimmed();
+}
+auto ipc = socketCommand;
+QJsonArray query(QString name) {
+  auto doc = QJsonDocument::fromJson(ipc("j/" + name));
+  if (!doc.isArray())
+    throw QString("Ошибка IPC ") + name;
+  return doc.array();
+}
+void dispatch(QString expr) {
+  auto result = ipc("/dispatch " + expr);
+  if (result != "ok")
+    throw QString::fromUtf8(result);
+}
+QJsonObject load(QString path) {
+  QFile file(path);
+  if (!file.open(QFile::ReadOnly))
+    return {};
+  return QJsonDocument::fromJson(file.readAll()).object();
+}
+QString workspace(QJsonObject ws) {
+  int id = ws["id"].toInt();
+  if (id > 0)
+    return QString::number(id);
+  auto n = ws["name"].toString();
+  return n.startsWith("special:") ? n : "name:" + n;
+}
+QString quote(QString value) {
+  if (value.contains(QRegularExpression("[\\x00-\\x1f]")))
+    throw QString("Недопустимое имя");
+  return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+}
+struct Desktop {
+  QJsonArray monitors = query("monitors"), clients = query("clients");
+  QString target, output;
+  int remoteId = -1;
+  QMap<int, QString> names;
+  Desktop() {
+    for (QJsonValue m : monitors) {
+      auto name = m["name"].toString();
+      int id = m["id"].toInt();
+      names[id] = name;
+      if (m["focused"].toBool())
+        output = name;
+      if (name == screenName) {
+        remoteId = id;
+        target = workspace(m["activeWorkspace"].toObject());
+      }
+    }
+    if (remoteId >= 0)
+      output = screenName;
+  }
+};
+void save(const QJsonObject &data) {
+  QSaveFile file(journal);
+  auto bytes = QJsonDocument(data).toJson();
+  if (!file.open(QFile::WriteOnly) || file.write(bytes) != bytes.size() ||
+      !file.commit())
+    throw QString("Ошибка записи журнала");
+}
+void transfer(QString action, QString address = {}, QString destination = {},
+              int pid = 0) {
+  QLockFile lock(journal + ".lock");
+  if (!lock.tryLock(500))
+    throw QString("Перенос уже выполняется");
+  Desktop desk;
+  bool restore = action == "restore";
+  if (action == "disconnect") {
+    if (desk.remoteId >= 0)
+      return;
+    restore = true;
+  }
+  auto records = load(journal);
+  QString group;
+  for (QJsonValue c : desk.clients)
+    if (c["address"] == address && c["pid"].toInt() == pid)
+      group = workspace(c["workspace"].toObject());
+  if (!address.isEmpty() && group.isEmpty())
+    throw QString("Окно уже закрыто");
+  for (auto item : desk.clients) {
+    auto c = item.toObject();
+    auto key = c["address"].toString();
+    auto origin = workspace(c["workspace"].toObject());
+    if (!c["mapped"].toBool())
+      continue;
+    if (action == "group") {
+      if (origin != group)
+        continue;
+    } else if (!address.isEmpty() && key != address)
+      continue;
+    auto selector = "window = " + quote("address:" + key);
+    auto dest = destination.isEmpty() ? desk.target : destination;
+    auto entry = records[key].toObject();
+    bool same =
+        entry["pid"] == c["pid"] && entry["initialClass"] == c["initialClass"];
+    if (restore) {
+      if (!same || !desk.names.values().contains(entry["monitor"].toString()))
+        continue;
+      dest = entry["home"].toString();
+    } else if (action == "pick" && desk.remoteId < 0)
+      dest = origin;
+    if (dest.isEmpty())
+      throw QString("Виртуальный экран недоступен");
+    if (origin != dest) {
+      if (!restore && dest == desk.target &&
+          c["monitor"].toInt() != desk.remoteId && !same) {
+        records[key] =
+            QJsonObject{{"pid", c["pid"]},
+                        {"initialClass", c["initialClass"]},
+                        {"home", origin},
+                        {"monitor", desk.names.value(c["monitor"].toInt())}};
+        save(records);
+      }
+      dispatch("hl.dsp.window.move({ workspace = " + quote(dest) +
+               ", follow = false, " + selector + " })");
+      bool verified = false;
+      for (QJsonValue moved : query("clients"))
+        if (moved["address"] == key &&
+            workspace(moved["workspace"].toObject()) == dest)
+          verified = true;
+      if (!verified)
+        throw QString("Перемещение не подтверждено");
+    }
+    if (restore || (action == "drop" && dest != desk.target)) {
+      records.remove(key);
+      save(records);
+    }
+    if (action == "pick")
+      dispatch("hl.dsp.focus({ " + selector + " })");
+  }
+}
+class Controller : public QObject {
+  Q_OBJECT
+public:
+  Q_INVOKABLE QString act(QString action, QString addr, QString dest, int pid) {
+    try {
+      transfer(action, addr, dest, pid);
+      return {};
+    } catch (QString error) {
+      return error.isEmpty() ? "Ошибка Hyprland" : error;
+    }
+  }
+};
+int watch() {
+  QLockFile lock(journal + ".watch");
+  if (!lock.tryLock())
+    return 0;
+  QLocalSocket events;
+  events.connectToServer(base + "/.socket2.sock");
+  if (!events.waitForConnected())
+    return 1;
+  QTimer retry;
+  retry.setSingleShot(true);
+  auto recover = [&] {
+    try {
+      transfer("disconnect");
+    } catch (QString err) {
+      qWarning() << err;
+      retry.start(3000);
+    }
+  };
+  QObject::connect(&retry, &QTimer::timeout, recover);
+  QObject::connect(&events, &QLocalSocket::readyRead, [&] {
+    while (events.canReadLine()) {
+      auto line = events.readLine().trimmed();
+      if (line.startsWith("monitorremoved>>") ||
+          line.startsWith("monitoradded>>"))
+        retry.start(400);
+    }
+  });
+  QObject::connect(&events, &QLocalSocket::disconnected, qApp,
+                   &QCoreApplication::quit);
+  recover();
+  return QCoreApplication::exec();
+}
+#include "test.inc"
+int main(int argc, char **argv) {
+  try {
+    if (argc > 1 && QString(argv[1]) != "--demo") {
+      QCoreApplication app(argc, argv);
+      QString mode = argv[1];
+      if (mode == "--test")
+        return selfTest();
+      if (mode == "--watch")
+        return watch();
+      if (mode == "--restore") {
+        transfer("restore");
+        return 0;
+      }
+      if (mode == "--check") {
+        Desktop d;
+        qInfo() << d.output << d.target << d.clients.size();
+        return 0;
+      }
+      return 2;
+    }
+    bool demo = argc > 1;
+    QGuiApplication app(argc, argv);
+    QCoreApplication::addLibraryPath(app.applicationDirPath() +
+                                     "/lib/qt6/plugins");
+    QJsonArray cards, spaces;
+    QString output;
+    bool remote = true;
+    if (demo) {
+      for (int i = 1; i <= 11; i++) {
+        spaces.append(QString::number(i));
+        cards.append(QJsonObject{{"title", "Window " + QString::number(i)},
+                                 {"class", "Terminal"},
+                                 {"monitorName", i < 8 ? "DP-1" : "HDMI-A-1"},
+                                 {"ws", QString::number(i)},
+                                 {"pid", i},
+                                 {"address", "0x0"}});
+      }
+    } else {
+      Desktop d;
+      output = d.output;
+      remote = d.remoteId >= 0;
+      if (remote &&
+          !QProcess::startDetached(app.applicationFilePath(), {"--watch"}))
+        return 1;
+      for (auto item : d.clients) {
+        auto c = item.toObject();
+        if (!c["mapped"].toBool())
+          continue;
+        c["ws"] = workspace(c["workspace"].toObject());
+        c["monitorName"] = d.names.value(c["monitor"].toInt());
+        cards.append(c);
+      }
+      QMap<int, QString> ordered;
+      for (QJsonValue w : query("workspaces"))
+        ordered[w["id"].toInt()] = workspace(w.toObject());
+      for (auto s : ordered)
+        spaces.append(s);
+      initCapture();
+    }
+    qmlRegisterType<ScreencopyView>("Native", 1, 0, "Preview");
+    Controller controller;
+    QQuickView view;
+    QObject::connect(view.engine(), &QQmlEngine::quit, &app,
+                     &QCoreApplication::quit);
+    if (!demo) {
+      QScreen *screen = nullptr;
+      for (auto s : app.screens())
+        if (s->name() == output)
+          screen = s;
+      if (!screen)
+        throw QString("Экран не найден ") + output;
+      view.setScreen(screen);
+      view.resize(screen->size());
+      using Layer = LayerShellQt::Window;
+      auto layer = Layer::get(&view);
+      layer->setScope("noctalia-overview");
+      layer->setLayer(Layer::LayerOverlay);
+      layer->setExclusiveZone(-1);
+      layer->setAnchors(Layer::Anchors(Layer::AnchorLeft) | Layer::AnchorRight |
+                        Layer::AnchorTop | Layer::AnchorBottom);
+      layer->setKeyboardInteractivity(Layer::KeyboardInteractivityExclusive);
+      QObject::connect(&app, &QGuiApplication::screenRemoved, [&](QScreen *s) {
+        if (s->name() == output)
+          app.quit();
+      });
+    } else
+      view.resize(1280, 800);
+    auto ctx = view.rootContext();
+    ctx->setContextProperty("backend", &controller);
+    ctx->setContextProperty("demo", demo);
+    ctx->setContextProperty("remote", remote);
+    ctx->setContextProperty("cards", cards.toVariantList());
+    ctx->setContextProperty("spaces", spaces.toVariantList());
+    ctx->setContextProperty(
+        "theme",
+        load(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
+             "/material-widgets-companion/noctalia-palette.json")
+            .toVariantMap());
+    view.setColor(Qt::transparent);
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.setSource(
+        QUrl::fromLocalFile(app.applicationDirPath() + "/Overview.qml"));
+    if (view.status() != QQuickView::Ready)
+      return 1;
+    view.show();
+    if (demo)
+      QTimer::singleShot(650, [&] {
+        app.exit(view.grabWindow().save("build/demo.png") ? 0 : 1);
+      });
+    return app.exec();
+  } catch (QString e) {
+    fprintf(stderr, "%s\n", qPrintable(e));
+    return 1;
+  }
+}
+#include "main.moc"
