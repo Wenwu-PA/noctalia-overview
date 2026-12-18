@@ -9,7 +9,8 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickImageProvider>
-#include <QQuickPaintedItem>
+#include <QQuickItem>
+#include <QSGImageNode>
 #include <QQuickView>
 #include <QScreen>
 #include <QtCore>

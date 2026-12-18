@@ -169,6 +169,19 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter
         }
     }
+    component MonitorPill: Pill {
+        id: button
+        property string outputName: ""
+        horizontalPadding: 20
+        verticalPadding: 12
+        background: Rectangle {
+            radius: height / 2
+            color: button.chosen ? root.accent : Qt.alpha(root.ink, root.moving && button.outputName ? 0.15 : 0.06)
+            border.width: root.moving && button.outputName ? 2 : 0
+            border.color: button.outputName ? root.outputColor(button.outputName) : "transparent"
+            Behavior on color { ColorAnimation { duration: 100 } }
+        }
+    }
     Rectangle {
         id: shell
         anchors.centerIn: parent
@@ -255,7 +268,8 @@ Rectangle {
             Layout.alignment: Qt.AlignHCenter
             Layout.maximumWidth: shell.width-32
             spacing: 4
-            Pill {
+            MonitorPill {
+                objectName: "all-outputs"
                 text: "Все экраны"
                 chosen: !root.monitor && !root.selectedSpace
                 onClicked: { root.monitor = ""; root.selectedSpace = "" }
@@ -263,22 +277,14 @@ Rectangle {
             Repeater {
                 id: monitors
                 model: root.outputs
-                Pill {
+                MonitorPill {
                     required property string modelData
                     id: outputButton
+                    outputName: modelData
                     objectName: "monitor-" + modelData
                     property string kind: "monitor"
                     text: root.label(modelData) + "  ·  Стол " + root.active[modelData]
-                    horizontalPadding: 20
-                    verticalPadding: 12
                     chosen: root.moving ? root.destination === outputButton : root.monitor === modelData
-                    background: Rectangle {
-                        radius: height/2
-                        color: outputButton.chosen ? root.accent : Qt.alpha(root.ink, root.moving ? 0.15 : 0.06)
-                        border.width: root.moving ? 2 : 0
-                        border.color: root.outputColor(outputButton.modelData)
-                        Behavior on color { ColorAnimation { duration: 100 } }
-                    }
                     ToolTip.visible: hovered && !root.moving
                     ToolTip.text: "Перетащите окно сюда · Стол " + root.active[modelData]
                     onClicked: {

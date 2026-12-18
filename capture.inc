@@ -1,5 +1,5 @@
 // Requests own the shared buffer until ready/failed, even if a delegate disappears.
-class ScreencopyView : public QQuickPaintedItem {
+class ScreencopyView : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(QString captureSource READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(bool live READ live WRITE setLive NOTIFY liveChanged)
@@ -7,7 +7,58 @@ class ScreencopyView : public QQuickPaintedItem {
     QString client;
     QImage picture;
     bool active = false, pending = false;
-    QTimer timer;
+    QTimer timer, resizeTimer;
+    bool textureDirty = true;
+
+    QSize displayPixels() const {
+        const auto scale = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+        return (size() * scale).toSize();
+    }
+
+    void storeFrame(const QImage &frame, bool inverted) {
+        setImplicitSize(frame.width(), frame.height());
+        const QSize pixels = displayPixels();
+        // Keep the source intact until layout has established the real tile size.
+        if (pixels.isEmpty() || (pixels.width() >= frame.width() && pixels.height() >= frame.height()))
+            picture = frame.copy();
+        else
+            picture = frame.scaled(pixels, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (picture.constBits() == frame.constBits())
+            picture = picture.copy();
+        if (inverted)
+            picture.flip(Qt::Vertical);
+        textureDirty = true;
+        update();
+        emit contentChanged();
+    }
+
+    void geometryChange(const QRectF &rect, const QRectF &previous) override {
+        QQuickItem::geometryChange(rect, previous);
+        if (rect.size() == previous.size()) return;
+        update();
+        if (!client.isEmpty()) resizeTimer.start(85);
+    }
+
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override {
+        auto node = static_cast<QSGImageNode *>(old);
+        if (picture.isNull() || textureDirty) {
+            delete node;
+            node = nullptr;
+        }
+        if (picture.isNull()) return nullptr;
+        if (!node) {
+            auto texture = window()->createTextureFromImage(picture);
+            if (!texture) return nullptr;
+            node = window()->createImageNode();
+            node->setOwnsTexture(true);
+            node->setTexture(texture);
+            node->setFiltering(QSGTexture::Linear);
+            textureDirty = false;
+        }
+        node->setRect(boundingRect());
+        return node;
+    }
+
     struct Request {
         QPointer<ScreencopyView> view;
         QString target;
@@ -20,7 +71,6 @@ class ScreencopyView : public QQuickPaintedItem {
             if (view) {
                 view->pending = false;
                 if (view->client == target && !target.isEmpty()) {
-                    QImage result;
                     if (ok && data != MAP_FAILED) {
                         bool bgr = format == WL_SHM_FORMAT_ABGR8888 || format == WL_SHM_FORMAT_XBGR8888;
                         bool alpha = format == WL_SHM_FORMAT_ABGR8888 || format == WL_SHM_FORMAT_ARGB8888;
@@ -28,19 +78,8 @@ class ScreencopyView : public QQuickPaintedItem {
                             bgr ? (alpha ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBX8888)
                                 : (alpha ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32);
                         QImage image((uchar *)data, width, height, stride, fmt);
-                        auto size = view->size().toSize().expandedTo(QSize(192, 192));
-                        result = image.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                        if (result.constBits() == data)
-                            result = result.copy();
-                        if (flags & 1)
-                            result.flip(Qt::Vertical);
+                        view->storeFrame(image, flags & 1);
                     }
-                    view->setImplicitSize(width, height);
-                    // Keep the preview texture stable while its tile is animated.
-                    view->setTextureSize(result.size());
-                    view->picture = result;
-                    view->update();
-                    emit view->contentChanged();
                     if (view && view->active && ok)
                         view->timer.start(100);
                 } else if (!view->client.isEmpty())
@@ -105,11 +144,23 @@ class ScreencopyView : public QQuickPaintedItem {
 
   public:
     ScreencopyView() {
+        setFlag(ItemHasContents);
+        resizeTimer.setSingleShot(true);
+        connect(&resizeTimer, &QTimer::timeout, this, [this] {
+            if (!isVisible() || client.isEmpty() || active || pending) return;
+            auto pixels = displayPixels();
+            auto native = QSizeF(implicitWidth(), implicitHeight()).toSize();
+            if (pixels.isEmpty() || native.isEmpty()) return;
+            auto desired = native.scaled(pixels, Qt::KeepAspectRatio).boundedTo(native);
+            if (qAbs(desired.width() - picture.width()) > 2 ||
+                qAbs(desired.height() - picture.height()) > 2)
+                request();
+        });
         timer.setSingleShot(true);
         connect(&timer, &QTimer::timeout, this, &ScreencopyView::request);
     }
-    void paint(QPainter *p) override { p->drawImage(boundingRect(), picture); }
     Q_INVOKABLE void copyPreview(ScreencopyView *source) {
+        textureDirty = true;
         picture = source ? source->picture : QImage();
         setImplicitSize(picture.width(), picture.height());
         update();
@@ -133,6 +184,8 @@ class ScreencopyView : public QQuickPaintedItem {
             return;
         client = c;
         timer.stop();
+        resizeTimer.stop();
+        textureDirty = true;
         picture = {};
         update();
         emit sourceChanged();
