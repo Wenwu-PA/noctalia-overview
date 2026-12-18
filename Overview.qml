@@ -26,7 +26,8 @@ Rectangle {
         anchors.fill: parent
         source: wallpaperUrl
         fillMode: Image.PreserveAspectCrop
-        sourceSize.width: root.width
+        sourceSize: Qt.size(root.width, root.height)
+        smooth: true
         asynchronous: true
     }
     Rectangle {
@@ -93,7 +94,7 @@ Rectangle {
         width: Math.min(root.width * 0.89, 2050)
         height: Math.min(root.height * 0.84, 1320)
         radius: 26
-        color: Qt.alpha(root.surface, 0.91)
+        color: Qt.alpha(root.surface, 0.64)
         border.color: Qt.alpha(root.ink, 0.12)
         scale: root.opened ? 1 : 0.95
         Behavior on scale { NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
@@ -209,7 +210,7 @@ Rectangle {
                     width: tile.width-2*grid.gap
                     height: tile.height-2*grid.gap
                     radius: Math.min(18, height/6)
-                    color: tile.GridView.isCurrentItem ? root.panel : Qt.alpha(root.ink, 0.045)
+                    color: Qt.alpha(tile.GridView.isCurrentItem ? (theme.surface_container_highest || root.panel) : root.panel, 1)
                     border.width: tile.GridView.isCurrentItem ? 2 : 0
                     border.color: root.accent
                     scale: pointer.containsMouse ? 1 + Math.min(0.018, grid.gap/Math.max(width,height)) : 1
@@ -337,7 +338,7 @@ Rectangle {
     }
     Rectangle {
         anchors.fill: parent
-        color: Qt.alpha(root.surface, 0.97)
+        color: Qt.alpha(root.surface, 1)
         visible: !!root.enlarged
         Preview {
             anchors.centerIn: parent

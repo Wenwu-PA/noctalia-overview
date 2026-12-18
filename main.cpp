@@ -3,6 +3,7 @@
 #include <LayerShellQt/Window>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QImageReader>
 #include <QLocalSocket>
 #include <QPainter>
 #include <QQmlContext>
@@ -194,6 +195,39 @@ void transfer(QString action, QString address = {}, QString destination = {},
   }
 }
 #include "monitor.inc"
+// Blur the static wallpaper once on the image loader thread. Work at 1/8
+// resolution so neither animation nor pointer movement needs a blur pass.
+class Wallpaper : public QQuickImageProvider {
+  QString path;
+
+public:
+  explicit Wallpaper(QString file)
+      : QQuickImageProvider(Image), path(std::move(file)) {}
+  QImage requestImage(const QString &, QSize *size,
+                      const QSize &requested) override {
+    QImageReader reader(path);
+    auto target = reader.size();
+    if (target.isEmpty())
+      return {};
+    target.scale(requested / 8, Qt::KeepAspectRatioByExpanding);
+    target = target.expandedTo(QSize(16, 16));
+    reader.setScaledSize(target);
+    auto image = reader.read();
+    if (image.isNull())
+      return {};
+    // Repeated low-pass filtering softens edges without sampling the desktop.
+    for (int divisor : {5, 4, 3, 2}) {
+      image =
+          image
+              .scaled(target / divisor, Qt::IgnoreAspectRatio,
+                      Qt::SmoothTransformation)
+              .scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    *size = image.size();
+    return image;
+  }
+};
+
 class AppIcons : public QQuickImageProvider {
 public:
   AppIcons() : QQuickImageProvider(Pixmap) {}
@@ -424,7 +458,10 @@ int main(int argc, char **argv) {
         }
       }
     }
-    ctx->setContextProperty("wallpaperUrl", QUrl::fromLocalFile(wallpaper));
+    view.engine()->addImageProvider("wallpaper", new Wallpaper(wallpaper));
+    ctx->setContextProperty(
+        "wallpaperUrl",
+        wallpaper.isEmpty() ? QString() : QString("image://wallpaper/blur"));
     ctx->setContextProperty("backend", &controller);
     ctx->setContextProperty("demo", demo);
     ctx->setContextProperty("remote", remote);
