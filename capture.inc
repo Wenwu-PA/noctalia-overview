@@ -2,6 +2,7 @@
 class ScreencopyView : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(QString captureSource READ source WRITE setSource NOTIFY sourceChanged)
+    Q_PROPERTY(qreal captureScale READ captureScale WRITE setCaptureScale NOTIFY captureScaleChanged)
     Q_PROPERTY(bool live READ live WRITE setLive NOTIFY liveChanged)
     Q_PROPERTY(bool hasContent READ hasContent NOTIFY contentChanged)
     QString client;
@@ -9,10 +10,11 @@ class ScreencopyView : public QQuickItem {
     bool active = false, pending = false;
     QTimer timer, resizeTimer;
     bool textureDirty = true;
+    qreal zoom = 1.0;
 
     QSize displayPixels() const {
         const auto scale = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-        return (size() * scale).toSize();
+        return (size() * scale * zoom).toSize();
     }
 
     void storeFrame(const QImage &frame, bool inverted) {
@@ -71,7 +73,7 @@ class ScreencopyView : public QQuickItem {
             if (view) {
                 view->pending = false;
                 if (view->client == target && !target.isEmpty()) {
-                    if (ok && data != MAP_FAILED) {
+                    if (ok && data != MAP_FAILED && view->zoom > 0) {
                         bool bgr = format == WL_SHM_FORMAT_ABGR8888 || format == WL_SHM_FORMAT_XBGR8888;
                         bool alpha = format == WL_SHM_FORMAT_ABGR8888 || format == WL_SHM_FORMAT_ARGB8888;
                         auto fmt =
@@ -120,7 +122,7 @@ class ScreencopyView : public QQuickItem {
         }
     };
     void request() {
-        if (client.isEmpty() || !exporter || !shm || pending)
+        if (client.isEmpty() || !exporter || !shm || pending || zoom <= 0)
             return;
         pending = true;
         auto frame = hyprland_toplevel_export_manager_v1_capture_toplevel(
@@ -147,13 +149,18 @@ class ScreencopyView : public QQuickItem {
         setFlag(ItemHasContents);
         resizeTimer.setSingleShot(true);
         connect(&resizeTimer, &QTimer::timeout, this, [this] {
-            if (!isVisible() || client.isEmpty() || active || pending) return;
+            if (!isVisible() || client.isEmpty() || pending || zoom <= 0) return;
+            if (picture.isNull()) {
+                request();
+                return;
+            }
             auto pixels = displayPixels();
             auto native = QSizeF(implicitWidth(), implicitHeight()).toSize();
             if (pixels.isEmpty() || native.isEmpty()) return;
             auto desired = native.scaled(pixels, Qt::KeepAspectRatio).boundedTo(native);
-            if (qAbs(desired.width() - picture.width()) > 2 ||
-                qAbs(desired.height() - picture.height()) > 2)
+            // Small zoom-out steps can reuse the higher resolution texture.
+            if (desired.width() > picture.width() + 2 || desired.height() > picture.height() + 2 ||
+                desired.width() * 1.5 < picture.width() || desired.height() * 1.5 < picture.height())
                 request();
         });
         timer.setSingleShot(true);
@@ -165,6 +172,16 @@ class ScreencopyView : public QQuickItem {
         setImplicitSize(picture.width(), picture.height());
         update();
         emit contentChanged();
+    }
+    qreal captureScale() const { return zoom; }
+    void setCaptureScale(qreal value) {
+        if (qFuzzyCompare(zoom, value)) return;
+        zoom = value;
+        if (zoom > 0 && !client.isEmpty())
+            resizeTimer.start(85);
+        else
+            resizeTimer.stop();
+        emit captureScaleChanged();
     }
     bool hasContent() const { return !picture.isNull(); }
     bool live() const { return active; }
@@ -197,4 +214,5 @@ class ScreencopyView : public QQuickItem {
     void sourceChanged();
     void contentChanged();
     void liveChanged();
+    void captureScaleChanged();
 };

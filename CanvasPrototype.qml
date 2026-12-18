@@ -156,6 +156,14 @@ Item {
         id: stage
         anchors.fill: parent
         color: root.surface
+        Image {
+            anchors.fill: parent
+            source: root.host.canvas && wallpaperUrl ? wallpaperUrl + "/0" : ""
+            sourceSize: Qt.size(width, height)
+            asynchronous: true
+            opacity: status === Image.Ready ? 0.62 : 0
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+        }
         Canvas {
             width: parent.width+64
             height: parent.height+64
@@ -164,7 +172,7 @@ Item {
             onPaint: {
                 const ctx = getContext("2d")
                 ctx.clearRect(0,0,width,height)
-                ctx.fillStyle = Qt.alpha(root.muted, 0.18)
+                ctx.fillStyle = Qt.alpha(root.muted, 0.14)
                 for (let y=0; y<height; y+=32)
                     for (let x=0; x<width; x+=32) ctx.fillRect(x,y,2,2)
             }
@@ -272,12 +280,20 @@ Item {
                         }
                         Preview {
                             id: image
+                            // Use the camera destination, not every intermediate animation frame.
+                            readonly property real screenX: root.panX + tile.x * root.zoom
+                            readonly property real screenY: root.panY + tile.y * root.zoom
+                            readonly property bool inView: tile.included &&
+                                screenX < root.width && screenY < root.height &&
+                                screenX + tile.width * root.zoom > 0 &&
+                                screenY + tile.height * root.zoom > 0
+                            captureScale: inView ? root.zoom : 0
                             anchors.centerIn: parent
                             property real ratio: implicitHeight ? implicitWidth/implicitHeight : tile.aspect
                             width: Math.min(parent.width, parent.height * ratio)
                             height: width/ratio
                             captureSource: demo ? "" : tile.client.address
-                            live: !root.host.remote && tile.included && pointer.containsMouse && world.scale > 0.65 && !pointer.pressed
+                            live: !root.host.remote && inView && pointer.containsMouse && world.scale > 0.65 && !pointer.pressed
                         }
                     }
                     MouseArea {
