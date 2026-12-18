@@ -17,6 +17,12 @@ int selfTest() {
                                 {"activeWorkspace", QJsonObject{{"id", 11}}}});
       return QJsonDocument(rows).toJson();
     }
+    if (cmd == "j/workspaces") {
+      QJsonArray rows{QJsonObject{{"id", 8}, {"monitor", "HDMI-A-1"}}};
+      if (attached)
+        rows.append(QJsonObject{{"id", 11}, {"monitor", screenName}});
+      return QJsonDocument(rows).toJson();
+    }
     if (cmd == "j/clients") {
       QJsonObject client{{"address", "0xabc"},
                          {"pid", pid},
@@ -41,11 +47,28 @@ int selfTest() {
     return "bad command";
   };
   current = 11;
+  transfer("evacuate");
+  if (current != 8 || !load(journal).isEmpty())
+    return 17;
+  attached = false;
+  try {
+    transfer("remotePick", "0xabc", "", pid);
+    return 18;
+  } catch (const QString &) {
+  }
+  try {
+    transfer("drop", "0xabc", "11", pid);
+    return 19;
+  } catch (const QString &) {
+  }
+  attached = true;
+  current = 11;
   transfer("all", {}, "HDMI-A-1");
   if (current != 8 || load(journal).isEmpty())
     return 13;
   transfer("remoteRestore");
-  if (current != 8 || load(journal).isEmpty()) return 16;
+  if (current != 8 || load(journal).isEmpty())
+    return 16;
   transfer("restore");
   if (current != 11 || !load(journal).isEmpty())
     return 14;

@@ -6,7 +6,80 @@ Item {
     id: root
     width: 1280
     height: 800
-    property bool overview: false
+    required property var host
+    readonly property var cards: host.cards
+    readonly property var matching: cards.map((c,i) => i).filter(i =>
+        !host.monitor || cards[i].monitorName === host.monitor)
+    readonly property bool canNavigate: enabled && !host.moving && !popupOpen
+    readonly property bool popupOpen: host.menuOpen
+    property var positions: ({})
+    property string selectedKey: ""
+    property var dragged: null
+    property point original
+    property bool initialized: false
+    function key(c) { return c.address + "/" + c.pid + "/" + c.initialClass }
+    function remember(tile) {
+        positions[key(tile.client)] = {x: tile.x, y: tile.y, z: tile.z}
+    }
+    function cancelDrag() {
+        if (dragged) {
+            dragged.x = original.x
+            dragged.y = original.y
+            dragged = null
+        }
+        host.cancelMove()
+    }
+    function select(index) {
+        if (!cards[index]) return
+        selected = index
+        selectedKey = key(cards[index])
+        const tile = tiles.itemAt(index)
+        if (tile) tile.z = ++topZ
+    }
+    function sync() {
+        if (!host.canvas || !tiles.count) return
+        if (!initialized) {
+            initialized = true
+            arrange()
+        } else {
+            let edge = -Infinity
+            const next = {}
+            for (let i=0; i<tiles.count; ++i) {
+                const tile = tiles.itemAt(i)
+                const id = key(tile.client)
+                const pos = positions[id]
+                if (!pos) continue
+                tile.x = pos.x
+                tile.y = pos.y
+                tile.z = pos.z
+                next[id] = pos
+                edge = Math.max(edge, tile.x + tile.width)
+            }
+            positions = next
+            if (!isFinite(edge)) edge = -60
+            for (let i=0; i<tiles.count; ++i) {
+                const tile = tiles.itemAt(i)
+                if (positions[key(tile.client)]) continue
+                tile.x = edge+60
+                tile.y = 0
+                edge = tile.x+tile.width
+                remember(tile)
+            }
+        }
+        const current = matching.find(i => key(cards[i]) === selectedKey)
+        if (matching.length) select(current === undefined ? matching[0] : current)
+        else selected = -1
+    }
+    onCardsChanged: Qt.callLater(sync)
+    Connections {
+        target: root.host
+        function onMonitorChanged() {
+            if (root.host.canvas) Qt.callLater(() => { root.sync(); root.fit() })
+        }
+        function onCanvasChanged() {
+            if (root.host.canvas) Qt.callLater(root.sync)
+        }
+    }
     property color ink: theme.on_surface || "#f4efff"
     property color muted: theme.on_surface_variant || "#cabfd8"
     property color accent: theme.primary || "#c2b5ff"
@@ -18,8 +91,7 @@ Item {
     property bool panning: false
     property int selected: 0
     property int topZ: 1
-    property string failure
-    readonly property real margin: Math.min(90, height * 0.11)
+    readonly property real margin: Math.min(148, height * 0.19)
 
     function camera(x, y, factor) {
         zoom = factor
@@ -37,9 +109,9 @@ Item {
         camera(x + w/2, y + h/2, Math.max(0.001, factor))
     }
     function fit() {
-        if (!tiles.count) return
+        if (!matching.length) return
         let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
-        for (let i=0; i<tiles.count; ++i) {
+        for (const i of matching) {
             const tile = tiles.itemAt(i)
             left = Math.min(left, tile.x)
             top = Math.min(top, tile.y)
@@ -57,41 +129,33 @@ Item {
             tile.x = column * 1060 + (1000-tile.width)/2
             tile.y = heights[column]
             heights[column] += tile.height + 54
+            remember(tile)
         }
         fit()
     }
     function center(index) {
         const tile = tiles.itemAt(index)
         if (!tile) return
-        selected = index
-        tile.z = ++topZ
+        select(index)
         frame(tile.x, tile.y, tile.width, tile.height)
     }
     function activate() {
-        const c = initialCards[selected]
-        if (demo || !c) return
-        failure = backend.act("pick", c.address, "", c.pid)
-        if (!failure) Qt.quit()
+        if (matching.includes(selected)) host.act("pick", cards[selected])
     }
-    Component.onCompleted: Qt.callLater(arrange)
-    Shortcut { sequence: "F11"; onActivated: root.overview = !root.overview }
-    Shortcut { sequence: "Escape"; enabled: !root.overview; onActivated: Qt.quit() }
-    Shortcut { sequence: "0"; enabled: !root.overview; onActivated: root.fit() }
-    Shortcut { sequence: "Return"; enabled: !root.overview; onActivated: root.activate() }
-    Shortcut {
-        sequence: "Tab"
-        enabled: !root.overview && tiles.count > 0
-        onActivated: root.center((root.selected+1)%tiles.count)
+    function step(direction) {
+        if (matching.length) center(matching[(matching.indexOf(selected)+direction+matching.length)%matching.length])
     }
+    Component.onCompleted: Qt.callLater(sync)
+    Shortcut { sequence: "0"; enabled: root.canNavigate; onActivated: root.fit() }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: root.canNavigate; onActivated: root.activate() }
+    Shortcut { sequences: ["Tab","Right","Down"]; enabled: root.canNavigate; onActivated: root.step(1) }
+    Shortcut { sequences: ["Shift+Tab","Left","Up"]; enabled: root.canNavigate; onActivated: root.step(-1) }
+    Shortcut { sequence: "Space"; enabled: root.canNavigate; onActivated: root.center(root.selected) }
 
     Rectangle {
         id: stage
         anchors.fill: parent
         color: root.surface
-        opacity: root.overview ? 0 : 1
-        visible: opacity > 0
-        enabled: !root.overview
-        Behavior on opacity { NumberAnimation { duration: 200 } }
         Canvas {
             width: parent.width+64
             height: parent.height+64
@@ -127,12 +191,19 @@ Item {
             onCanceled: root.panning = false
             onDoubleClicked: root.fit()
         }
+        Timer { id: scrollDelay; interval: 170 }
         WheelHandler {
+            enabled: root.canNavigate
             target: null
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: event => {
                 const delta = event.angleDelta.y || event.pixelDelta.y
-                root.zoomAt(event.x, event.y, Math.pow(1.16, delta / 120))
+                if (event.modifiers & Qt.ControlModifier || Math.abs(event.angleDelta.x) > Math.abs(delta)) {
+                    if (!scrollDelay.running) {
+                        root.host.cycleMonitor((event.angleDelta.x || delta) < 0 ? 1 : -1)
+                        scrollDelay.start()
+                    }
+                } else root.zoomAt(event.x, event.y, Math.pow(1.16, delta / 120))
                 event.accepted = true
             }
         }
@@ -148,13 +219,18 @@ Item {
             Behavior on scale { enabled: !root.panning; NumberAnimation { duration: 225; easing.type: Easing.OutCubic } }
             Repeater {
                 id: tiles
-                model: initialCards
+                model: root.host.canvas ? root.cards.length : 0
                 delegate: Rectangle {
                     id: tile
                     required property int index
-                    required property var modelData
+                    readonly property var client: root.cards[index] || ({})
+                    readonly property bool included: root.matching.includes(index)
+                    enabled: included
+                    opacity: included ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity { NumberAnimation { duration: 145 } }
                     objectName: "tile-" + index
-                    readonly property real aspect: modelData.size ? modelData.size[0]/Math.max(modelData.size[1],1) : [1.65,1.3,1.8,1.54][index%4]
+                    readonly property real aspect: client.size && client.size[0] > 0 ? client.size[0]/Math.max(client.size[1],1) : [1.65,1.3,1.8,1.54][index%4]
                     width: Math.max(300, Math.min(1000, 980*aspect))
                     height: Math.min(980, width/aspect)+66
                     radius: 24
@@ -168,7 +244,7 @@ Item {
                         spacing: 16
                         Text {
                             width: Math.max(1,tile.width-250)
-                            text: demo ? tile.modelData.class : tile.modelData.title || tile.modelData.class
+                            text: demo ? tile.client.class : tile.client.title || tile.client.class
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             font.pixelSize: 24
@@ -176,7 +252,7 @@ Item {
                             color: root.ink
                         }
                         Text {
-                            text: (tile.modelData.monitorName === "HEADLESS-MAC" ? "MacBook" : tile.modelData.monitorName) + "   ·   " + tile.modelData.ws
+                            text: root.host.label(tile.client.monitorName) + "   ·   " + tile.client.ws
                             color: root.muted
                             font.pixelSize: 22
                         }
@@ -190,7 +266,7 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             visible: !image.hasContent
-                            text: tile.modelData.class
+                            text: tile.client.class
                             font.pixelSize: 50
                             color: root.accent
                         }
@@ -200,8 +276,8 @@ Item {
                             property real ratio: implicitHeight ? implicitWidth/implicitHeight : tile.aspect
                             width: Math.min(parent.width, parent.height * ratio)
                             height: width/ratio
-                            captureSource: demo ? "" : tile.modelData.address
-                            live: !remote && pointer.containsMouse && world.scale > 0.65 && !pointer.pressed
+                            captureSource: demo ? "" : tile.client.address
+                            live: !root.host.remote && tile.included && pointer.containsMouse && world.scale > 0.65 && !pointer.pressed
                         }
                     }
                     MouseArea {
@@ -209,27 +285,66 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                        drag.target: tile
-                        onPressed: {
-                            root.selected = tile.index
-                            tile.z = ++root.topZ
+                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                        property point start
+                        property bool tracking: false
+                        onPressed: mouse => {
+                            root.select(tile.index)
+                            tracking = false
+                            start = mapToItem(root.host, mouse.x, mouse.y)
+                            root.original = Qt.point(tile.x,tile.y)
                         }
-                        onDoubleClicked: root.center(tile.index)
+                        onPositionChanged: mouse => {
+                            if (!(pressedButtons & Qt.LeftButton)) return
+                            const point = mapToItem(root.host, mouse.x, mouse.y)
+                            const dx = point.x-start.x, dy = point.y-start.y
+                            if (!tracking && Math.hypot(dx,dy) >= 8) {
+                                tracking = true
+                                root.dragged = tile
+                                root.host.moving = tile.client
+                            }
+                            if (root.dragged !== tile) return
+                            tile.x = root.original.x + dx/world.scale
+                            tile.y = root.original.y + dy/world.scale
+                            root.host.track(point)
+                        }
+                        onCanceled: if (root.dragged === tile) root.cancelDrag()
+                        onReleased: mouse => {
+                            if (root.dragged !== tile) return
+                            const point = mapToItem(root.host, mouse.x, mouse.y)
+                            root.host.track(point)
+                            const target = root.host.destination
+                            if (target) {
+                                const output = target.modelData
+                                root.cancelDrag()
+                                Qt.callLater(root.host.moveWindow, tile.client, "monitor", output)
+                            } else if (point.y < 115 || point.y > root.height-85 ||
+                                       point.x < 0 || point.x > root.width) {
+                                root.cancelDrag()
+                            } else {
+                                root.remember(tile)
+                                root.dragged = null
+                                root.host.cancelMove()
+                            }
+                        }
+                        onClicked: mouse => {
+                            if (tracking) return
+                            if (mouse.button === Qt.RightButton) root.host.showMenu(tile.client)
+                            else if (mouse.button === Qt.MiddleButton) root.host.enlarged = tile.client
+                            else if (root.host.remote && (mouse.modifiers & Qt.ShiftModifier)) root.host.act("group",tile.client)
+                        }
+                        onDoubleClicked: mouse => {
+                            if (mouse.button === Qt.LeftButton) root.center(tile.index)
+                        }
                     }
                 }
             }
         }
         Text {
             anchors.centerIn: parent
-            visible: !tiles.count
+            visible: !root.matching.length
             text: "Нет открытых окон"
             color: root.muted
-        }
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: 20
-            text: root.failure
-            color: theme.error || "salmon"
         }
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -248,14 +363,16 @@ Item {
                 Tool { text: Math.round(world.scale*100)+"%"; onClicked: root.zoomAt(root.width/2,root.height/2,1/root.zoom) }
                 Tool { text: "+"; onClicked: root.zoomAt(root.width/2,root.height/2,1.2) }
                 Tool { text: "Все окна"; onClicked: root.fit() }
-                Tool { text: "Сетка   F11"; onClicked: root.overview = true }
-                Tool { text: "Открыть   ↵"; highlighted: true; enabled: tiles.count>0; onClicked: root.activate() }
+                Tool { text: "Упорядочить"; onClicked: root.arrange() }
+                Tool { objectName: "canvas-actions"; text: "Действия"; enabled: root.matching.length > 0; onClicked: root.host.showMenu(root.cards[root.selected]) }
+                Tool { text: root.host.remote && root.cards[root.selected]?.monitorName !== remoteOutput ? "На MacBook   ↵" : "Открыть   ↵"; highlighted: true; enabled: root.matching.length>0; onClicked: root.activate() }
                 Tool { text: "✕"; onClicked: Qt.quit() }
             }
         }
     }
     component Tool: Button {
         id: tool
+        focusPolicy: Qt.NoFocus
         horizontalPadding: 16
         verticalPadding: 10
         background: Rectangle {
@@ -268,10 +385,5 @@ Item {
             font.pixelSize: 16
             horizontalAlignment: Text.AlignHCenter
         }
-    }
-    Loader {
-        anchors.fill: parent
-        active: root.overview
-        source: "Overview.qml"
     }
 }

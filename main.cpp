@@ -10,8 +10,8 @@
 #include <QQmlEngine>
 #include <QQuickImageProvider>
 #include <QQuickItem>
-#include <QSGImageNode>
 #include <QQuickView>
+#include <QSGImageNode>
 #include <QScreen>
 #include <QtCore>
 #include <QtGui/qguiapplication_platform.h>
@@ -125,7 +125,7 @@ struct Desktop {
         output = name;
       if (name == screenName) {
         remoteId = id;
-        target = workspace(m["activeWorkspace"].toObject());
+        target = active.value(name).toString();
       }
     }
     if (remoteId >= 0)
@@ -145,7 +145,33 @@ void transfer(QString action, QString address = {}, QString destination = {},
   if (!lock.tryLock(500))
     throw QString("Перенос уже выполняется");
   Desktop desk;
+  if (action == "remotePick" || action == "group") {
+    if (desk.target.isEmpty())
+      throw QString("Экран MacBook отключён");
+    if (action == "remotePick")
+      action = "pick";
+  }
   QString targetMonitor;
+  if (action == "drop") {
+    for (QJsonValue w : query("workspaces"))
+      if (workspace(w.toObject()) == destination)
+        targetMonitor = w["monitor"].toString();
+    if (targetMonitor.isEmpty() || !desk.names.values().contains(targetMonitor))
+      throw QString("Рабочий стол больше недоступен");
+  }
+  if (action == "evacuate") {
+    if (desk.remoteId < 0)
+      return;
+    for (QJsonValue m : desk.monitors) {
+      auto name = m["name"].toString();
+      if (name == screenName || !desk.active.contains(name) ||
+          m["hardwareDetails"].toObject()["backend"] == "headless")
+        continue;
+      if (targetMonitor.isEmpty() || name == "DP-1")
+        targetMonitor = name;
+    }
+    destination = desk.active.value(targetMonitor).toString();
+  }
   if (action == "monitor" || action == "all") {
     targetMonitor = destination;
     destination = desk.active.value(targetMonitor).toString();
@@ -174,6 +200,13 @@ void transfer(QString action, QString address = {}, QString destination = {},
     auto origin = workspace(c["workspace"].toObject());
     if (!c["mapped"].toBool())
       continue;
+    if (action == "evacuate") {
+      if (c["monitor"].toInt() != desk.remoteId ||
+          origin.startsWith("special:"))
+        continue;
+      if (destination.isEmpty())
+        throw QString("Нет физического экрана для возврата окон");
+    }
     if (action == "group") {
       if (origin != group)
         continue;
@@ -187,16 +220,23 @@ void transfer(QString action, QString address = {}, QString destination = {},
     if (restore) {
       if (action != "restore" && !entry["remote"].toBool(true))
         continue;
-      if (!same || !desk.names.values().contains(entry["monitor"].toString()))
+      if (action == "remoteRestore" && c["monitor"].toInt() != desk.remoteId)
         continue;
+      if (!same || !desk.names.values().contains(entry["monitor"].toString())) {
+        if (!address.isEmpty())
+          throw QString("Исходный стол окна недоступен");
+        continue;
+      }
       dest = entry["home"].toString();
     } else if (action == "pick" && desk.remoteId < 0)
       dest = origin;
     if (dest.isEmpty())
       throw QString("Виртуальный экран недоступен");
+    const bool toMac = desk.remoteId >= 0 &&
+                       (targetMonitor.isEmpty() ? dest == desk.target
+                                                : targetMonitor == screenName);
     if (origin != dest) {
-      const bool toMac = dest == desk.target && desk.remoteId >= 0;
-      if (!restore && (action == "all" || toMac)) {
+      if (!restore && (action == "all" || action == "drop" || toMac)) {
         if (!same) {
           records[key] =
               QJsonObject{{"pid", c["pid"]},
@@ -221,7 +261,8 @@ void transfer(QString action, QString address = {}, QString destination = {},
       if (!verified)
         throw QString("Перемещение не подтверждено");
     }
-    if (restore || (action == "drop" && dest != desk.target)) {
+    if (restore ||
+        (action == "drop" && same && dest == entry["home"].toString())) {
       records.remove(key);
       save(records);
     }
@@ -294,13 +335,43 @@ public:
   }
 };
 
+QVariantList workspaceList() {
+  QMap<int, QString> ordered;
+  for (QJsonValue w : query("workspaces"))
+    ordered[w["id"].toInt()] = workspace(w.toObject());
+  QVariantList result;
+  for (const auto &name : ordered)
+    result.append(name);
+  return result;
+}
+
 class Controller : public QObject {
   Q_OBJECT
 public:
+  Q_SIGNAL void desktopChanged();
+  void listen() {
+    auto socket = new QLocalSocket(this);
+    auto refresh = new QTimer(this);
+    refresh->setSingleShot(true);
+    connect(refresh, &QTimer::timeout, this, &Controller::desktopChanged);
+    connect(socket, &QLocalSocket::readyRead, this, [socket, refresh] {
+      while (socket->canReadLine()) {
+        auto event = socket->readLine().split('>').first();
+        if (event == "openwindow" || event == "closewindow" ||
+            event == "movewindow" || event == "workspace" ||
+            event == "moveworkspace" || event == "monitoradded" ||
+            event == "monitorremoved" || event == "createworkspace" ||
+            event == "destroyworkspace")
+          refresh->start(110);
+      }
+    });
+    socket->connectToServer(base + "/.socket2.sock");
+  }
   Q_SIGNAL void batchFinished(QString error, QVariantMap state);
-  Q_INVOKABLE void batch(QString action, QString target) {
-    auto worker = QThread::create([this, action, target] {
-      const auto error = act(action, {}, target, 0);
+  Q_INVOKABLE void batch(QString action, QString target, QString address,
+                         int pid) {
+    auto worker = QThread::create([this, action, target, address, pid] {
+      const auto error = act(action, address, target, pid);
       emit batchFinished(error, snapshot());
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
@@ -312,7 +383,9 @@ public:
     try {
       Desktop d;
       return {{"cards", d.windows().toVariantList()},
-              {"active", d.active.toVariantMap()}};
+              {"active", d.active.toVariantMap()},
+              {"spaces", workspaceList()},
+              {"mode", monitorMode()}};
     } catch (QString error) {
       return {{"error", error}};
     }
@@ -467,11 +540,7 @@ int main(int argc, char **argv) {
         return 1;
       cards = d.windows();
       active = d.active;
-      QMap<int, QString> ordered;
-      for (QJsonValue w : query("workspaces"))
-        ordered[w["id"].toInt()] = workspace(w.toObject());
-      for (auto s : ordered)
-        spaces.append(s);
+      spaces = QJsonArray::fromVariantList(workspaceList());
       initCapture();
     }
     qmlRegisterType<ScreencopyView>("Native", 1, 0, "Preview");
@@ -534,11 +603,14 @@ int main(int argc, char **argv) {
         wallpaper.isEmpty() ? QString() : QString("image://wallpaper/blur"));
     ctx->setContextProperty("backend", &controller);
     ctx->setContextProperty("demo", demo);
-    ctx->setContextProperty("remote", remote);
+    ctx->setContextProperty("startCanvas", canvas);
+    ctx->setContextProperty("remoteOutput", screenName);
+    if (!demo)
+      controller.listen();
     ctx->setContextProperty("displayMode", monitorMode());
     ctx->setContextProperty("initialCards", cards.toVariantList());
     ctx->setContextProperty("initialActive", active.toVariantMap());
-    ctx->setContextProperty("spaces", spaces.toVariantList());
+    ctx->setContextProperty("initialSpaces", spaces.toVariantList());
     ctx->setContextProperty(
         "theme",
         load(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
@@ -547,13 +619,16 @@ int main(int argc, char **argv) {
     view.setColor(Qt::transparent);
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.setSource(
-        QUrl::fromLocalFile(app.applicationDirPath() + (canvas ? "/CanvasPrototype.qml" : "/Overview.qml")));
+        QUrl::fromLocalFile(app.applicationDirPath() + "/Overview.qml"));
     if (view.status() != QQuickView::Ready)
       return 1;
     view.show();
     if (demo)
       QTimer::singleShot(650, [&] {
-        app.exit(view.grabWindow().save(canvas ? "build/canvas.png" : "build/demo.png") ? 0 : 1);
+        app.exit(view.grabWindow().save(canvas ? "build/canvas.png"
+                                               : "build/demo.png")
+                     ? 0
+                     : 1);
       });
     return app.exec();
   } catch (QString e) {

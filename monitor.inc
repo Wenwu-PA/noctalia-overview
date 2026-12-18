@@ -42,6 +42,8 @@ void setMacDisplay(bool enable) {
     if (desk.monitors.size() < 2)
       throw QString("Нет другого экрана");
     transfer("remoteRestore");
+    // Windows opened on the Mac have no previous physical workspace.
+    transfer("evacuate");
     hyprctl({"output", "remove", screenName});
     if (Desktop().remoteId >= 0)
       throw QString("Экран остался включён");

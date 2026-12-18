@@ -12,6 +12,12 @@ Rectangle {
     property color muted: theme.on_surface_variant || "#cabfd8"
     property color panel: theme.surface_container_high || "#292534"
     property color surface: theme.surface_container || "#191622"
+    property bool canvas: startCanvas
+    readonly property bool menuOpen: windowMenu.visible || collectMenu.visible || modes.visible
+    readonly property bool overview: !canvas
+    property var spaces: initialSpaces
+    property string mode: displayMode
+    readonly property bool remote: !!active[remoteOutput]
     property string monitor
     property var enlarged: null
     property var cards: initialCards
@@ -22,41 +28,60 @@ Rectangle {
     property point cursor
     property bool busy: false
     property var demoHomes: null
-    function batch(action, target) {
+    function batch(action, target, client) {
         if (busy) return
         failure = ""
         busy = true
-        notice = action === "all" ? "Собираю окна…" : "Возвращаю окна…"
+        notice = action === "all" ? "Собираю окна…" : action === "restore" ? "Возвращаю окна…" : "Переношу окна…"
         clearNotice.stop()
         if (demo) {
-            if (action === "all") {
+            if (action === "group") {
+                if (!demoHomes) demoHomes = cards
+                cards = cards.map(c => c.ws === client.ws ? Object.assign({},c,{monitorName: remoteOutput, ws: active[remoteOutput]}) : c)
+            } else if (action === "all") {
                 if (!demoHomes) demoHomes = cards
                 cards = cards.map(c => Object.assign({}, c, {monitorName: target, ws: active[target]}))
             } else if (demoHomes) {
-                cards = demoHomes
-                demoHomes = null
+                cards = cards.map((c,i) => !client || client.pid === c.pid ? demoHomes[i] : c)
+                if (!client) demoHomes = null
             }
             finishBatch("", {cards: cards, active: active})
-        } else backend.batch(action, target || "")
+        } else backend.batch(action, target || "", client?.address || "", client?.pid || 0)
+    }
+    function applyState(state) {
+        if (state.error) {
+            failure = state.error
+            return
+        }
+        active = state.active
+        if (state.spaces) spaces = state.spaces
+        if (state.mode) mode = state.mode
+        cards = state.cards
+        if (monitor && !active[monitor]) monitor = ""
+    }
+    Timer {
+        id: pendingRefresh
+        interval: 180
+        onTriggered: {
+            if (root.moving || root.busy || windowMenu.visible) restart()
+            else root.applyState(backend.snapshot())
+        }
     }
     function finishBatch(error, state) {
         busy = false
         failure = error || state.error || ""
-        if (!state.error) {
-            active = state.active
-            cards = state.cards
-            if (monitor && !active[monitor]) monitor = ""
-        }
+        applyState(state)
         notice = ""
-        grid.forceActiveFocus()
+        if (!canvas) grid.forceActiveFocus()
     }
     Connections {
         target: backend
+        function onDesktopChanged() { pendingRefresh.restart() }
         function onBatchFinished(error, state) { root.finishBatch(error, state) }
     }
     property string notice
     function label(name) {
-        return name === "HEADLESS-MAC" ? "MacBook" : name
+        return name === remoteOutput ? "MacBook" : name
     }
     function hit(repeater, position) {
         for (let i = 0; i < repeater.count; ++i) {
@@ -79,6 +104,7 @@ Rectangle {
         failure = ""
         let result
         if (demo) {
+            if (!demoHomes) demoHomes = cards
             const ws = kind === "monitor" ? active[target] : target
             const output = kind === "monitor" ? target : cards.find(c => c.ws === ws)?.monitorName
             cards = cards.map(c => c.pid === client.pid ? Object.assign({}, c, {ws: ws, monitorName: output}) : c)
@@ -90,16 +116,14 @@ Rectangle {
                 failure = failure || snapshot.error
                 return
             }
-            active = snapshot.active
-            cards = snapshot.cards
-            if (monitor && !active[monitor]) monitor = ""
+            applyState(snapshot)
             result = cards.find(c => c.address === client.address && c.pid === client.pid)
         }
         if (!failure && result) {
             notice = label(result.monitorName) + "  ·  Стол " + result.ws
             clearNotice.restart()
         }
-        grid.forceActiveFocus()
+        if (!canvas) grid.forceActiveFocus()
     }
     Timer { id: clearNotice; interval: 1800; onTriggered: root.notice = "" }
     function outputColor(name) {
@@ -113,15 +137,13 @@ Rectangle {
         id: wheel
         property real delta: 0
         target: null
-        enabled: !root.enlarged && !root.moving && !root.busy
+        enabled: !root.canvas && !root.enlarged && !root.moving && !root.busy
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: event => {
             delta += event.angleDelta.y || event.pixelDelta.y
             resetWheel.restart()
             if (Math.abs(delta) < 100 || cooldown.running) return
-            const screens = [""].concat(root.outputs)
-            const index = screens.indexOf(root.monitor)
-            root.monitor = screens[(index + (delta < 0 ? 1 : -1) + screens.length) % screens.length]
+            root.cycleMonitor(delta < 0 ? 1 : -1)
             delta = 0
             cooldown.start()
         }
@@ -132,7 +154,7 @@ Rectangle {
     Behavior on opacity { NumberAnimation { duration: 165 } }
     Component.onCompleted: {
         opened = true
-        grid.forceActiveFocus()
+        if (!canvas) grid.forceActiveFocus()
     }
     function dismiss() {
         if (busy) return
@@ -140,9 +162,33 @@ Rectangle {
         exitTimer.start()
     }
     Timer { id: exitTimer; interval: 170; onTriggered: Qt.quit() }
-    Shortcut { sequence: "Escape"; onActivated: { if (root.moving) root.cancelMove(); else if (root.enlarged) root.enlarged = null; else root.dismiss() } }
+    Shortcut {
+        sequence: "F11"
+        enabled: !root.busy && !root.moving && !root.enlarged
+        onActivated: root.canvas = !root.canvas
+    }
+    Shortcut {
+        sequence: "Escape"
+        onActivated: {
+            if (root.moving && root.canvas) plane.cancelDrag()
+            else if (root.moving) root.cancelMove()
+            else if (root.enlarged) root.enlarged = null
+            else root.dismiss()
+        }
+    }
+    onCanvasChanged: if (!canvas) grid.forceActiveFocus()
+    function cycleMonitor(direction) {
+        const screens = [""].concat(outputs)
+        monitor = screens[(screens.indexOf(monitor) + direction + screens.length) % screens.length]
+    }
     function act(action, card, destination) {
+        if (busy) return
+        if (action === "restore" || action === "group") {
+            batch(action, "", card)
+            return
+        }
         if (demo) return
+        if (action === "pick" && remote) action = "remotePick"
         failure = backend.act(action, card?.address || "", destination || "", card?.pid || 0)
         if (!failure) dismiss()
     }
@@ -180,28 +226,38 @@ Rectangle {
             Behavior on color { ColorAnimation { duration: 100 } }
         }
     }
+    CanvasPrototype {
+        id: plane
+        host: root
+        anchors.fill: parent
+        enabled: root.canvas && !root.busy && !root.enlarged
+        visible: opacity > 0
+        opacity: root.canvas ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+    }
     Rectangle {
         id: shell
         anchors.centerIn: parent
-        width: Math.min(root.width * 0.89, 2050)
-        height: Math.min(root.height * 0.84, 1320)
+        width: root.canvas ? root.width : Math.min(root.width * 0.89, 2050)
+        height: root.canvas ? root.height : Math.min(root.height * 0.84, 1320)
         radius: 26
         color: "transparent"
         Image {
             anchors.fill: parent
-            source: wallpaperUrl ? wallpaperUrl + "/" + shell.radius : ""
+            source: !root.canvas && wallpaperUrl ? wallpaperUrl + "/" + shell.radius : ""
             sourceSize: Qt.size(width, height)
             asynchronous: true
         }
         Rectangle {
             anchors.fill: parent
             radius: shell.radius
+            visible: !root.canvas
             color: Qt.alpha(root.surface, 0.64)
             border.color: Qt.alpha(root.ink, 0.12)
         }
         scale: root.opened ? 1 : 0.95
         Behavior on scale { NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
-        MouseArea { anchors.fill: parent }
+        MouseArea { visible: !root.canvas; anchors.fill: parent }
     ColumnLayout {
         enabled: !root.busy
         anchors.fill: parent
@@ -210,6 +266,10 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
+            Pill {
+                text: root.canvas ? "Сетка   F11" : "Холст   F11"
+                onClicked: root.canvas = !root.canvas
+            }
             Text {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
@@ -250,7 +310,7 @@ Rectangle {
                 }
             }
             Pill {
-                text: "Mac  ·  " + (displayMode === "auto" ? "Авто" : displayMode === "on" ? "Вкл" : "Выкл")
+                text: "Mac  ·  " + (root.mode === "auto" ? "Авто" : root.mode === "on" ? "Вкл" : "Выкл")
                 onClicked: modes.popup()
                 Menu {
                     id: modes
@@ -293,6 +353,9 @@ Rectangle {
         }
         Item {
             id: grid
+            enabled: !root.canvas
+            opacity: root.canvas ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: 160 } }
             Layout.fillHeight: true
             Layout.fillWidth: true
             clip: true
@@ -331,7 +394,7 @@ Rectangle {
             Text { anchors.centerIn: parent; visible: !grid.count; text: "Окна не найдены"; color: root.muted }
             // Keep each capture alive across filters and animate its position.
             Repeater {
-                model: root.cards.length
+                model: root.canvas ? 0 : root.cards.length
                 delegate: Item {
                     id: tile
                     required property int index
@@ -482,52 +545,62 @@ Rectangle {
                         onClicked: mouse => {
                             if (tracking) return
                             if (mouse.button === Qt.MiddleButton) root.enlarged = card.client
-                            else if (mouse.button === Qt.RightButton) menu.popup()
+                            else if (mouse.button === Qt.RightButton) root.showMenu(card.client)
                             else root.act(remote && (mouse.modifiers & Qt.ShiftModifier) ? "group" : "pick",card.client)
                         }
                     }
-                    Menu {
-                        id: menu
-                        Menu {
-                            id: moveMenu
-                            title: "Перенести на экран"
-                            Instantiator {
-                                model: root.outputs
-                                delegate: MenuItem {
-                                    required property string modelData
-                                    text: root.label(modelData) + " · Стол " + root.active[modelData]
-                                    onTriggered: Qt.callLater(root.moveWindow, card.client, "monitor", modelData)
-                                }
-                                onObjectAdded: (index, item) => moveMenu.insertItem(index, item)
-                                onObjectRemoved: (index, item) => moveMenu.removeItem(item)
-                            }
-                        }
-                        Menu {
-                            id: spaceMenu
-                            title: "Перенести на стол"
-                            Instantiator {
-                                model: spaces
-                                delegate: MenuItem {
-                                    required property string modelData
-                                    text: "Стол " + modelData
-                                    onTriggered: Qt.callLater(root.moveWindow, card.client, "drop", modelData)
-                                }
-                                onObjectAdded: (index, item) => spaceMenu.insertItem(index, item)
-                                onObjectRemoved: (index, item) => spaceMenu.removeItem(item)
-                            }
-                        }
-                        MenuItem { text: "Увеличить"; onTriggered: root.enlarged = card.client }
-                        MenuItem { text: "Вернуть окно"; onTriggered: root.act("restore",card.client) }
-                        MenuItem { enabled: remote; text: "Забрать окна стола"; onTriggered: root.act("group",card.client) }
-                    }
+
                 }
             }
         }
         }
     }
     }
+    function showMenu(client) {
+        windowMenu.client = client
+        windowMenu.popup()
+    }
+    Menu {
+        id: windowMenu
+        property var client
+        Menu {
+            id: moveMenu
+            title: "Перенести на экран"
+            Instantiator {
+                model: root.outputs
+                delegate: MenuItem {
+                    required property string modelData
+                    text: root.label(modelData) + " · Стол " + root.active[modelData]
+                    onTriggered: Qt.callLater(root.moveWindow, windowMenu.client, "monitor", modelData)
+                }
+                onObjectAdded: (index, item) => moveMenu.insertItem(index, item)
+                onObjectRemoved: (index, item) => moveMenu.removeItem(item)
+            }
+        }
+        Menu {
+            id: spaceMenu
+            title: "Перенести на стол"
+            Instantiator {
+                model: spaces
+                delegate: MenuItem {
+                    required property string modelData
+                    text: "Стол " + modelData
+                    onTriggered: Qt.callLater(root.moveWindow, windowMenu.client, "drop", modelData)
+                }
+                onObjectAdded: (index, item) => spaceMenu.insertItem(index, item)
+                onObjectRemoved: (index, item) => spaceMenu.removeItem(item)
+            }
+        }
+        MenuItem {
+            text: root.remote && windowMenu.client?.monitorName !== remoteOutput ? "Забрать на MacBook и открыть" : "Открыть"
+            onTriggered: root.act("pick", windowMenu.client)
+        }
+        MenuItem { text: "Увеличить"; onTriggered: root.enlarged = windowMenu.client }
+        MenuItem { text: "Вернуть окно"; onTriggered: root.act("restore",windowMenu.client) }
+        MenuItem { enabled: remote; text: "Забрать окна стола на MacBook"; onTriggered: root.act("group",windowMenu.client) }
+    }
     Rectangle {
-        visible: !!root.moving
+        visible: !!root.moving && !root.canvas
         z: 5
         width: 220
         height: floatingPreview.hasContent ? 162 : 46
