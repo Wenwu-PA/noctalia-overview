@@ -10,6 +10,7 @@ Rectangle {
     property color accent: theme.primary || "#c2b5ff"
     property color ink: theme.on_surface || "#f4efff"
     property color muted: theme.on_surface_variant || "#cabfd8"
+    readonly property color barColor: Qt.alpha(theme.surface || "#100d0b", 0.70)
     property color panel: theme.surface_container_high || "#292534"
     property color surface: theme.surface_container || "#191622"
     property bool canvas: startCanvas
@@ -216,11 +217,11 @@ Rectangle {
     component MonitorPill: Pill {
         id: button
         property string outputName: ""
-        horizontalPadding: 20
-        verticalPadding: 12
+        horizontalPadding: 14
+        verticalPadding: 6
         background: Rectangle {
             radius: height / 2
-            color: button.chosen ? root.accent : Qt.alpha(root.ink, root.moving && button.outputName ? 0.15 : 0.06)
+            color: button.chosen ? root.accent : Qt.alpha(root.ink, root.moving && button.outputName ? 0.15 : button.hovered ? 0.12 : 0)
             border.width: root.moving && button.outputName ? 2 : 0
             border.color: button.outputName ? root.outputColor(button.outputName) : "transparent"
             Behavior on color { ColorAnimation { duration: 100 } }
@@ -263,94 +264,124 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 14
         spacing: 6
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            Pill {
-                text: root.canvas ? "Сетка   F11" : "Холст   F11"
-                onClicked: root.canvas = !root.canvas
-            }
-            Text {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                text: root.moving ? (root.destination ? "Перенести → " + root.destination.text : "Перетащите на нужный экран") : root.notice
-                elide: Text.ElideRight
-                color: root.accent
+        Rectangle {
+            id: commandBar
+            Layout.alignment: Qt.AlignHCenter
+            Layout.preferredWidth: Math.min(shell.width-28, 1980)
+            implicitHeight: commandRow.implicitHeight + 10
+            radius: 12
+            color: root.barColor
+            border.color: Qt.alpha(root.ink, 0.09)
+            RowLayout {
+                id: commandRow
+                anchors.fill: parent
+                anchors.margins: 5
+                spacing: 5
+                Pill {
+                    text: root.canvas ? "Сетка   F11" : "Холст   F11"
+                    onClicked: root.canvas = !root.canvas
+                }
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    color: theme.on_secondary || root.panel
+                    radius: height/2
+                    implicitWidth: actions.implicitWidth + 4
+                    implicitHeight: actions.implicitHeight
+                    Row {
+                        id: actions
+                        anchors.centerIn: parent
+                        Pill {
+                            objectName: "collect"
+                            text: root.monitor ? "Собрать на " + root.label(root.monitor) : "Собрать все  ▾"
+                            onClicked: {
+                                if (root.monitor) root.batch("all", root.monitor)
+                                else collectMenu.popup()
+                            }
+                            Menu {
+                                id: collectMenu
+                                Instantiator {
+                                    model: root.outputs
+                                    delegate: MenuItem {
+                                        required property string modelData
+                                        text: root.label(modelData) + " · Стол " + root.active[modelData]
+                                        onTriggered: root.batch("all", modelData)
+                                    }
+                                    onObjectAdded: (index, item) => collectMenu.insertItem(index, item)
+                                    onObjectRemoved: (index, item) => collectMenu.removeItem(item)
+                                }
+                            }
+                        }
+                        Pill { objectName: "restore"; text: "Вернуть все"; onClicked: root.batch("restore") }
+                    }
+                }
+                Pill {
+                    text: "Mac  ·  " + (root.mode === "auto" ? "Авто" : root.mode === "on" ? "Вкл" : "Выкл")
+                    onClicked: modes.popup()
+                    Menu {
+                        id: modes
+                        MenuItem { text: "Авто · Sunshine"; onTriggered: root.act("display", null, "auto") }
+                        MenuItem { text: "Включить экран"; onTriggered: root.act("display", null, "on") }
+                        MenuItem { text: "Вернуть окна и выключить"; onTriggered: root.act("display", null, "off") }
+                    }
+                }
+                Pill { text: "✕"; onClicked: root.dismiss() }
             }
             Rectangle {
+                id: outputBar
+                readonly property bool compact: commandBar.width < monitorRow.implicitWidth + 980
+                parent: compact ? compactHolder : commandBar
+                anchors.centerIn: parent
+                scale: Math.min(1, parent.width / implicitWidth)
                 color: theme.on_secondary || root.panel
+                implicitWidth: monitorRow.implicitWidth + 6
+                implicitHeight: monitorRow.implicitHeight
                 radius: height/2
-                implicitWidth: actions.implicitWidth + 10
-                implicitHeight: actions.implicitHeight + 8
                 Row {
-                    id: actions
+                    id: monitorRow
                     anchors.centerIn: parent
-                    Pill {
-                        objectName: "collect"
-                        text: root.monitor ? "Собрать на " + root.label(root.monitor) : "Собрать все  ▾"
-                        onClicked: {
-                            if (root.monitor) root.batch("all", root.monitor)
-                            else collectMenu.popup()
-                        }
-                        Menu {
-                            id: collectMenu
-                            Instantiator {
-                                model: root.outputs
-                                delegate: MenuItem {
-                                    required property string modelData
-                                    text: root.label(modelData) + " · Стол " + root.active[modelData]
-                                    onTriggered: root.batch("all", modelData)
-                                }
-                                onObjectAdded: (index, item) => collectMenu.insertItem(index, item)
-                                onObjectRemoved: (index, item) => collectMenu.removeItem(item)
+                    spacing: 3
+                    MonitorPill {
+                        objectName: "all-outputs"
+                        text: "Все экраны"
+                        chosen: !root.monitor
+                        onClicked: root.monitor = ""
+                    }
+                    Repeater {
+                        id: monitors
+                        model: root.outputs
+                        MonitorPill {
+                            required property string modelData
+                            id: outputButton
+                            outputName: modelData
+                            objectName: "monitor-" + modelData
+                            property string kind: "monitor"
+                            text: root.label(modelData) + "  ·  Стол " + root.active[modelData]
+                            chosen: root.moving ? root.destination === outputButton : root.monitor === modelData
+                            ToolTip.visible: hovered && !root.moving
+                            ToolTip.text: "Перетащите окно сюда · Стол " + root.active[modelData]
+                            onClicked: {
+                                root.monitor = chosen ? "" : modelData
                             }
                         }
                     }
-                    Pill { objectName: "restore"; text: "Вернуть все"; onClicked: root.batch("restore") }
                 }
             }
-            Pill {
-                text: "Mac  ·  " + (root.mode === "auto" ? "Авто" : root.mode === "on" ? "Вкл" : "Выкл")
-                onClicked: modes.popup()
-                Menu {
-                    id: modes
-                    MenuItem { text: "Авто · Sunshine"; onTriggered: root.act("display", null, "auto") }
-                    MenuItem { text: "Включить экран"; onTriggered: root.act("display", null, "on") }
-                    MenuItem { text: "Вернуть окна и выключить"; onTriggered: root.act("display", null, "off") }
-                }
-            }
-            Pill { text: "✕"; onClicked: root.dismiss() }
+        }
+        Item {
+            id: compactHolder
+            Layout.fillWidth: true
+            visible: outputBar.compact
+            implicitHeight: outputBar.implicitHeight
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            horizontalAlignment: Text.AlignHCenter
+            text: root.moving ? (root.destination ? "Перенести → " + root.destination.text : "Перетащите на нужный экран") : root.notice
+            elide: Text.ElideRight
+            color: root.accent
         }
         Text { visible: !!root.failure; text: root.failure; color: theme.error || "salmon" }
-        Flow {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.maximumWidth: shell.width-32
-            spacing: 4
-            MonitorPill {
-                objectName: "all-outputs"
-                text: "Все экраны"
-                chosen: !root.monitor
-                onClicked: root.monitor = ""
-            }
-            Repeater {
-                id: monitors
-                model: root.outputs
-                MonitorPill {
-                    required property string modelData
-                    id: outputButton
-                    outputName: modelData
-                    objectName: "monitor-" + modelData
-                    property string kind: "monitor"
-                    text: root.label(modelData) + "  ·  Стол " + root.active[modelData]
-                    chosen: root.moving ? root.destination === outputButton : root.monitor === modelData
-                    ToolTip.visible: hovered && !root.moving
-                    ToolTip.text: "Перетащите окно сюда · Стол " + root.active[modelData]
-                    onClicked: {
-                        root.monitor = chosen ? "" : modelData
-                    }
-                }
-            }
-        }
         Item {
             id: grid
             enabled: !root.canvas

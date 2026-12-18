@@ -516,6 +516,7 @@ int main(int argc, char **argv) {
     QJsonObject active;
     QString output;
     bool remote = true;
+    bool fullscreen = false;
     if (demo) {
       active = {{"HDMI-A-1", "8"}, {"DP-1", "2"}, {"HEADLESS-MAC", "11"}};
       const QStringList apps{"firefox", "org.kde.dolphin", "kitty",  "code",
@@ -534,6 +535,16 @@ int main(int argc, char **argv) {
     } else {
       Desktop d;
       output = d.output;
+      for (QJsonValue monitor : d.monitors)
+        if (monitor["name"] == output)
+          fullscreen = !monitor["solitary"].toString().isEmpty() &&
+                       monitor["solitary"].toString() != "0";
+      for (QJsonValue client : d.clients)
+        if (d.names.value(client["monitor"].toInt()) == output &&
+            workspace(client["workspace"].toObject()) ==
+                d.active.value(output).toString() &&
+            client["fullscreen"].toInt() >= 2)
+          fullscreen = true;
       remote = d.remoteId >= 0;
       if (remote &&
           !QProcess::startDetached(app.applicationFilePath(), {"--watch"}))
@@ -561,7 +572,10 @@ int main(int argc, char **argv) {
       using Layer = LayerShellQt::Window;
       auto layer = Layer::get(&view);
       layer->setScope("noctalia-overview");
-      layer->setLayer(Layer::LayerOverlay);
+      // Film Grain owns a click-through overlay. Top keeps it above our
+      // surface. A fullscreen client can cover the top layer, so use overlay
+      // there.
+      layer->setLayer(fullscreen ? Layer::LayerOverlay : Layer::LayerTop);
       layer->setExclusiveZone(-1);
       layer->setAnchors(Layer::Anchors(Layer::AnchorLeft) | Layer::AnchorRight |
                         Layer::AnchorTop | Layer::AnchorBottom);

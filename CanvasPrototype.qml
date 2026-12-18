@@ -14,6 +14,8 @@ Item {
     readonly property bool popupOpen: host.menuOpen
     property var positions: ({})
     property string selectedKey: ""
+    property string zoomedKey: ""
+    onSelectedKeyChanged: zoomedKey = ""
     property var dragged: null
     property point original
     property bool initialized: false
@@ -77,6 +79,7 @@ Item {
             if (root.host.canvas) Qt.callLater(() => { root.sync(); root.fit() })
         }
         function onCanvasChanged() {
+            root.zoomedKey = ""
             if (root.host.canvas) Qt.callLater(root.sync)
         }
     }
@@ -99,6 +102,7 @@ Item {
         panY = height / 2 - y * factor
     }
     function zoomAt(x, y, factor) {
+        zoomedKey = ""
         const next = Math.max(0.025, Math.min(3, zoom * factor))
         panX = x - (x - panX) * next / zoom
         panY = y - (y - panY) * next / zoom
@@ -109,6 +113,7 @@ Item {
         camera(x + w/2, y + h/2, Math.max(0.001, factor))
     }
     function fit() {
+        zoomedKey = ""
         if (!matching.length) return
         let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
         for (const i of matching) {
@@ -138,6 +143,7 @@ Item {
         if (!tile) return
         select(index)
         frame(tile.x, tile.y, tile.width, tile.height)
+        zoomedKey = key(tile.client)
     }
     function activate() {
         if (matching.includes(selected)) host.act("pick", cards[selected])
@@ -164,19 +170,6 @@ Item {
             opacity: status === Image.Ready ? 0.62 : 0
             Behavior on opacity { NumberAnimation { duration: 180 } }
         }
-        Canvas {
-            width: parent.width+64
-            height: parent.height+64
-            x: world.x % 32 - 32
-            y: world.y % 32 - 32
-            onPaint: {
-                const ctx = getContext("2d")
-                ctx.clearRect(0,0,width,height)
-                ctx.fillStyle = Qt.alpha(root.muted, 0.14)
-                for (let y=0; y<height; y+=32)
-                    for (let x=0; x<width; x+=32) ctx.fillRect(x,y,2,2)
-            }
-        }
         MouseArea {
             id: background
             objectName: "background"
@@ -184,6 +177,7 @@ Item {
             cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
             property point start
             onPressed: mouse => {
+                root.zoomedKey = ""
                 root.panning = true
                 root.panX = world.x
                 root.panY = world.y
@@ -315,6 +309,7 @@ Item {
                             const point = mapToItem(root.host, mouse.x, mouse.y)
                             const dx = point.x-start.x, dy = point.y-start.y
                             if (!tracking && Math.hypot(dx,dy) >= 8) {
+                                root.zoomedKey = ""
                                 tracking = true
                                 root.dragged = tile
                                 root.host.moving = tile.client
@@ -345,6 +340,12 @@ Item {
                         }
                         onClicked: mouse => {
                             if (tracking) return
+                            if (mouse.button === Qt.LeftButton && mouse.modifiers === Qt.NoModifier &&
+                                    root.zoomedKey === root.key(tile.client)) {
+                                root.zoomedKey = ""
+                                root.activate()
+                                return
+                            }
                             if (mouse.button === Qt.RightButton) root.host.showMenu(tile.client)
                             else if (mouse.button === Qt.MiddleButton) root.host.enlarged = tile.client
                             else if (root.host.remote && (mouse.modifiers & Qt.ShiftModifier)) root.host.act("group",tile.client)
@@ -365,19 +366,30 @@ Item {
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 22
-            radius: height/2
-            color: root.panel
-            border.color: Qt.alpha(root.ink, 0.13)
-            width: controls.width+16
-            height: controls.height+16
+            anchors.bottomMargin: 12
+            radius: 12
+            color: root.host.barColor
+            border.color: Qt.alpha(root.ink, 0.09)
+            width: controls.width+12
+            height: controls.height+8
+            scale: Math.min(1, (root.width-24)/width)
+            transformOrigin: Item.Bottom
             Row {
                 id: controls
                 anchors.centerIn: parent
                 spacing: 4
-                Tool { text: "−"; onClicked: root.zoomAt(root.width/2,root.height/2,1/1.2) }
-                Tool { text: Math.round(world.scale*100)+"%"; onClicked: root.zoomAt(root.width/2,root.height/2,1/root.zoom) }
-                Tool { text: "+"; onClicked: root.zoomAt(root.width/2,root.height/2,1.2) }
+                Rectangle {
+                    color: theme.on_secondary || root.panel
+                    radius: height/2
+                    width: zoomTools.width
+                    height: zoomTools.height
+                    Row {
+                        id: zoomTools
+                        Tool { text: "−"; onClicked: root.zoomAt(root.width/2,root.height/2,1/1.2) }
+                        Tool { width: 62; text: Math.round(world.scale*100)+"%"; onClicked: root.zoomAt(root.width/2,root.height/2,1/root.zoom) }
+                        Tool { text: "+"; onClicked: root.zoomAt(root.width/2,root.height/2,1.2) }
+                    }
+                }
                 Tool { text: "Все окна"; onClicked: root.fit() }
                 Tool { text: "Упорядочить"; onClicked: root.arrange() }
                 Tool { objectName: "canvas-actions"; text: "Действия"; enabled: root.matching.length > 0; onClicked: root.host.showMenu(root.cards[root.selected]) }
@@ -389,16 +401,18 @@ Item {
     component Tool: Button {
         id: tool
         focusPolicy: Qt.NoFocus
-        horizontalPadding: 16
-        verticalPadding: 10
+        horizontalPadding: 12
+        verticalPadding: 6
         background: Rectangle {
             radius: height/2
+            Behavior on color { ColorAnimation { duration: 130 } }
             color: tool.highlighted ? root.accent : tool.hovered ? Qt.alpha(root.ink,0.12) : "transparent"
         }
         contentItem: Text {
             text: tool.text
+            Behavior on color { ColorAnimation { duration: 130 } }
             color: tool.highlighted ? (theme.on_primary || "#221a31") : root.ink
-            font.pixelSize: 16
+            font.pixelSize: 15
             horizontalAlignment: Text.AlignHCenter
         }
     }
