@@ -12,9 +12,6 @@ Rectangle {
     readonly property color barColor: Qt.alpha(theme.surface || "#100d0b", 0.70)
     property color panel: theme.surface_container_high || "#292534"
     property color surface: theme.surface_container || "#191622"
-    readonly property bool menuOpen: collectMenu.visible || modes.visible
-    property string mode: displayMode
-    readonly property bool remote: currentOutput === remoteOutput
     property string monitor
     property var enlarged: null
     property var cards: initialCards
@@ -24,27 +21,17 @@ Rectangle {
     property var destination: null
     property var previousWindow: null
     property bool busy: false
-    property var demoHomes: null
-    function batch(action, target, client) {
+    function moveGroup(client) {
         if (busy) return
         failure = ""
         busy = true
-        notice = action === "all" ? "Собираю окна…" : action === "restore" ? "Возвращаю окна…" : "Переношу окна…"
-        clearNotice.stop()
+        notice = "Переношу окна…"
+        undoTimer.stop()
         previousWindow = null
         if (demo) {
-            if (action === "group") {
-                if (!demoHomes) demoHomes = cards
-                cards = cards.map(c => c.ws === client.ws ? Object.assign({},c,{monitorName: currentOutput, ws: active[currentOutput]}) : c)
-            } else if (action === "all") {
-                if (!demoHomes) demoHomes = cards
-                cards = cards.map(c => Object.assign({}, c, {monitorName: target, ws: active[target]}))
-            } else if (demoHomes) {
-                cards = cards.map((c,i) => !client || client.pid === c.pid ? demoHomes[i] : c)
-                if (!client) demoHomes = null
-            }
+            cards = cards.map(c => c.ws === client.ws ? Object.assign({},c,{monitorName: currentOutput, ws: active[currentOutput]}) : c)
             finishBatch("", {cards: cards, active: active})
-        } else backend.batch(action, target || "", client?.address || "", client?.pid || 0)
+        } else backend.batch("group", currentOutput, client.address, client.pid)
     }
     function applyState(state) {
         if (state.error) {
@@ -52,7 +39,6 @@ Rectangle {
             return
         }
         active = state.active
-        if (state.mode) mode = state.mode
         cards = state.cards
         if (monitor && !active[monitor]) monitor = ""
     }
@@ -60,7 +46,7 @@ Rectangle {
         id: pendingRefresh
         interval: 180
         onTriggered: {
-            if (root.moving || root.busy || root.menuOpen) restart()
+            if (root.moving || root.busy) restart()
             else root.applyState(backend.snapshot())
         }
     }
@@ -76,9 +62,6 @@ Rectangle {
         function onBatchFinished(error, state) { root.finishBatch(error, state) }
     }
     property string notice
-    function label(name) {
-        return name === remoteOutput ? "Виртуальный" : name
-    }
     function hit(repeater, position) {
         for (let i = 0; i < repeater.count; ++i) {
             const item = repeater.itemAt(i)
@@ -98,7 +81,6 @@ Rectangle {
         failure = ""
         let result
         if (demo) {
-            if (!demoHomes) demoHomes = cards
             const ws = restoreWorkspace || active[output]
             cards = cards.map(c => c.pid === client.pid ? Object.assign({}, c, {ws: ws, monitorName: output}) : c)
             result = cards.find(c => c.pid === client.pid)
@@ -114,14 +96,13 @@ Rectangle {
         }
         if (!failure && result && result.ws !== client.ws) {
             previousWindow = client
-            notice = label(result.monitorName) + "  ·  Стол " + result.ws
-            clearNotice.restart()
+            undoTimer.restart()
         }
     }
     Timer {
-        id: clearNotice
+        id: undoTimer
         interval: 5000
-        onTriggered: { root.notice = ""; root.previousWindow = null }
+        onTriggered: root.previousWindow = null
     }
     function outputColor(name) {
         return [accent, theme.tertiary || "#b3dba0", theme.secondary || "#ffbfad"][outputs.indexOf(name) % 3]
@@ -152,15 +133,9 @@ Rectangle {
         const screens = [""].concat(outputs)
         monitor = screens[(screens.indexOf(monitor) + direction + screens.length) % screens.length]
     }
-    function act(action, card, destination) {
-        if (busy) return
-        if (action === "pick" || action === "group") destination = currentOutput
-        if (action === "restore" || action === "group") {
-            batch(action, destination, card)
-            return
-        }
-        if (demo) return
-        failure = backend.act(action, card?.address || "", destination || "", card?.pid || 0)
+    function openWindow(card) {
+        if (busy || !opened) return
+        failure = demo ? "" : backend.act("pick", card.address, "", card.pid)
         if (!failure) dismiss()
     }
     component Pill: Button {
@@ -212,75 +187,29 @@ Rectangle {
         anchors.margins: 14
         spacing: 6
         Rectangle {
-            id: commandBar
-            Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: Math.min(root.width-28, 1980)
-            implicitHeight: commandRow.implicitHeight + 10
-            radius: 12
+            Layout.alignment: Qt.AlignLeft
+            Layout.preferredWidth: Math.min(root.width - 28, monitorRow.implicitWidth + closeButton.width + 22)
+            implicitHeight: Math.max(monitorRow.implicitHeight, closeButton.height) + 10
+            radius: height/2
             color: root.barColor
-            border.color: Qt.alpha(root.ink, 0.09)
-            RowLayout {
-                id: commandRow
-                anchors.fill: parent
-                anchors.margins: 5
-                spacing: 5
-                Item { Layout.fillWidth: true }
-                Rectangle {
-                    color: theme.on_secondary || root.panel
-                    radius: height/2
-                    implicitWidth: actions.implicitWidth + 4
-                    implicitHeight: actions.implicitHeight
-                    Row {
-                        id: actions
-                        anchors.centerIn: parent
-                        Pill {
-                            objectName: "collect"
-                            text: root.monitor ? "Собрать на " + root.label(root.monitor) : "Собрать все  ▾"
-                            onClicked: {
-                                if (root.monitor) root.batch("all", root.monitor)
-                                else collectMenu.popup()
-                            }
-                            Menu {
-                                id: collectMenu
-                                Instantiator {
-                                    model: root.outputs
-                                    delegate: MenuItem {
-                                        required property string modelData
-                                        text: root.label(modelData)
-                                        onTriggered: root.batch("all", modelData)
-                                    }
-                                    onObjectAdded: (index, item) => collectMenu.insertItem(index, item)
-                                    onObjectRemoved: (index, item) => collectMenu.removeItem(item)
-                                }
-                            }
-                        }
-                        Pill { objectName: "restore"; text: "Вернуть все"; onClicked: root.batch("restore") }
-                    }
-                }
-                Pill {
-                    text: "⚙"
-                    Accessible.name: "Виртуальный экран"
-                    ToolTip.visible: hovered && !modes.visible
-                    ToolTip.text: "Виртуальный экран"
-                    onClicked: modes.popup()
-                    Menu {
-                        id: modes
-                        MenuItem { checkable: true; checked: root.mode === "auto"; text: "Авто · Sunshine"; onTriggered: root.act("display", null, "auto") }
-                        MenuItem { checkable: true; checked: root.mode === "on"; text: "Включить виртуальный экран"; onTriggered: root.act("display", null, "on") }
-                        MenuItem { checkable: true; checked: root.mode === "off"; text: "Вернуть окна и выключить"; onTriggered: root.act("display", null, "off") }
-                    }
-                }
-                Pill { text: "✕"; onClicked: root.dismiss() }
+            border.color: Qt.alpha(root.ink, 0.12)
+            Pill {
+                id: closeButton
+                anchors.right: parent.right
+                anchors.rightMargin: 5
+                anchors.verticalCenter: parent.verticalCenter
+                text: "✕"
+                onClicked: root.dismiss()
             }
             Rectangle {
-                id: outputBar
-                readonly property bool compact: commandBar.width < monitorRow.implicitWidth + 980
-                parent: compact ? compactHolder : commandBar
-                anchors.centerIn: parent
-                scale: Math.min(1, parent.width / implicitWidth)
+                anchors.left: parent.left
+                anchors.leftMargin: 5
+                anchors.verticalCenter: parent.verticalCenter
+                width: monitorRow.implicitWidth + 6
+                height: monitorRow.implicitHeight
+                transformOrigin: Item.Left
+                scale: Math.min(1, (parent.width - closeButton.width - 16)/width)
                 color: theme.on_secondary || root.panel
-                implicitWidth: monitorRow.implicitWidth + 6
-                implicitHeight: monitorRow.implicitHeight
                 radius: height/2
                 Row {
                     id: monitorRow
@@ -300,7 +229,7 @@ Rectangle {
                             id: outputButton
                             outputName: modelData
                             objectName: "monitor-" + modelData
-                            text: root.label(modelData)
+                            text: modelData
                             chosen: root.moving ? root.destination === outputButton : root.monitor === modelData
                             ToolTip.visible: hovered && !root.moving
                             ToolTip.text: "Перетащите окно сюда · Стол " + root.active[modelData]
@@ -311,12 +240,6 @@ Rectangle {
                     }
                 }
             }
-        }
-        Item {
-            id: compactHolder
-            Layout.fillWidth: true
-            visible: outputBar.compact
-            implicitHeight: outputBar.implicitHeight
         }
         Text { visible: !!root.failure; text: root.failure; color: theme.error || "salmon" }
     }
@@ -331,28 +254,23 @@ Rectangle {
         height: feedback.height + 10
         radius: height/2
         color: root.panel
-        Row {
+        Text {
             id: feedback
             anchors.centerIn: parent
-            spacing: 12
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.notice
-                color: root.ink
-            }
-            Pill {
-                objectName: "undo-move"
-                text: "Отменить"
-                visible: !root.moving && !!root.previousWindow && !root.busy
-                chosen: true
-                onClicked: {
-                    const previous = root.previousWindow
-                    const current = root.cards.find(c => c.address === previous.address && c.pid === previous.pid)
-                    if (current) root.moveWindow(current, previous.monitorName, previous.ws)
-                    root.previousWindow = null
-                    root.notice = ""
-                }
-            }
+            text: root.notice
+            color: root.ink
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+Z"
+        enabled: !!root.previousWindow && !root.busy && !root.moving &&
+                 !root.enlarged
+        onActivated: {
+            const previous = root.previousWindow
+            const current = root.cards.find(c => c.address === previous.address && c.pid === previous.pid)
+            if (current) root.moveWindow(current, previous.monitorName, previous.ws)
+            root.previousWindow = null
+            undoTimer.stop()
         }
     }
     Rectangle {
@@ -369,17 +287,6 @@ Rectangle {
             width: Math.min(parent.width-64, (parent.height-128)*ratio)
             height: width/ratio
             captureSource: root.enlarged?.address || ""
-        }
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: 18
-            width: parent.width-100
-            horizontalAlignment: Text.AlignHCenter
-            text: root.enlarged?.title || ""
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            color: root.ink
-            font.pixelSize: 20
         }
         MouseArea { anchors.fill: parent; onClicked: root.enlarged = null }
         Pill { anchors.right: parent.right; anchors.margins: 12; text: "✕"; onClicked: root.enlarged = null }

@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import Native
 
 Item {
@@ -10,8 +9,7 @@ Item {
     readonly property var cards: host.cards
     readonly property var matching: cards.map((c,i) => i).filter(i =>
         !host.monitor || cards[i].monitorName === host.monitor)
-    readonly property bool canNavigate: enabled && !host.moving && !popupOpen
-    readonly property bool popupOpen: host.menuOpen
+    readonly property bool canNavigate: enabled && !host.moving
     property var positions: ({})
     property string selectedKey: ""
     property var dragged: null
@@ -79,7 +77,6 @@ Item {
     }
     property color ink: theme.on_surface || "#f4efff"
     property color muted: theme.on_surface_variant || "#cabfd8"
-    property color accent: theme.primary || "#c2b5ff"
     property color panel: theme.surface_container_high || "#292534"
     property color surface: theme.surface_container_low || "#151320"
     property real zoom: 1
@@ -137,12 +134,13 @@ Item {
         frame(tile.x, tile.y, tile.width, tile.height)
     }
     function activate() {
-        if (matching.includes(selected)) host.act("pick", cards[selected])
+        if (matching.includes(selected)) host.openWindow(cards[selected])
     }
     function step(direction) {
         if (matching.length) center(matching[(matching.indexOf(selected)+direction+matching.length)%matching.length])
     }
     Component.onCompleted: Qt.callLater(sync)
+    Shortcut { sequence: "Ctrl+0"; enabled: root.canNavigate; onActivated: root.arrange() }
     Shortcut { sequence: "0"; enabled: root.canNavigate; onActivated: root.fit() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: root.canNavigate; onActivated: root.activate() }
     Shortcut { sequences: ["Tab","Right","Down"]; enabled: root.canNavigate; onActivated: root.step(1) }
@@ -212,7 +210,7 @@ Item {
             Repeater {
                 id: tiles
                 model: root.cards.length
-                delegate: Rectangle {
+                delegate: Item {
                     id: tile
                     required property int index
                     readonly property var client: root.cards[index] || ({})
@@ -223,62 +221,61 @@ Item {
                     Behavior on opacity { NumberAnimation { duration: 145 } }
                     objectName: "tile-" + index
                     readonly property real aspect: client.size && client.size[0] > 0 ? client.size[0]/Math.max(client.size[1],1) : [1.65,1.3,1.8,1.54][index%4]
-                    width: Math.max(300, Math.min(1000, 980*aspect))
-                    height: Math.min(980, width/aspect)+66
-                    radius: 24
-                    color: root.panel
-                    border.width: 3
-                    border.color: root.selected === index ? root.accent : Qt.alpha(root.ink, pointer.containsMouse ? 0.55 : 0.09)
-                    Behavior on border.color { ColorAnimation { duration: 125 } }
-                    Row {
-                        x: 24
-                        y: 13
-                        spacing: 16
+                    width: Math.min(1000, 980*aspect)
+                    height: width/aspect
+                    Accessible.name: tile.client.title || tile.client.class || ""
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: !image.hasContent
+                        color: root.panel
+                        radius: outline.radius
                         Text {
-                            width: Math.max(1,tile.width-250)
-                            text: demo ? tile.client.class : tile.client.title || tile.client.class
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            font.pixelSize: 24
-                            font.weight: Font.Medium
-                            color: root.ink
+                            anchors.centerIn: parent
+                            visible: icon.status !== Image.Ready || icon.implicitWidth <= 0
+                            text: (tile.client.class || "?").split(".").pop().charAt(0).toUpperCase()
+                            color: root.host.accent
+                            font.pixelSize: Math.min(50, parent.width, parent.height)
                         }
-                        Text {
-                            text: root.host.label(tile.client.monitorName) + "   ·   " + tile.client.ws
-                            color: root.muted
-                            font.pixelSize: 22
+                        Image {
+                            id: icon
+                            anchors.centerIn: parent
+                            width: Math.min(96, parent.width, parent.height)
+                            height: width
+                            source: !image.hasContent && tile.client.class
+                                    ? "image://apps/" + encodeURIComponent(tile.client.class) : ""
+                            asynchronous: true
                         }
                     }
+                    Preview {
+                        id: image
+                        // Use the camera destination, not every intermediate animation frame.
+                        readonly property real screenX: root.panX + tile.x * root.zoom
+                        readonly property real screenY: root.panY + tile.y * root.zoom
+                        readonly property bool inView: tile.included &&
+                            screenX < root.width && screenY < root.height &&
+                            screenX + tile.width * root.zoom > 0 &&
+                            screenY + tile.height * root.zoom > 0
+                        captureScale: inView ? root.zoom : 0
+                        anchors.centerIn: parent
+                        property real ratio: implicitHeight ? implicitWidth/implicitHeight : tile.aspect
+                        width: Math.min(parent.width, parent.height * ratio)
+                        height: width/ratio
+                        captureSource: demo ? "" : tile.client.address
+                        live: inView && pointer.containsMouse && world.scale > 0.65 && !pointer.pressed
+                    }
                     Rectangle {
-                        x: 12; y: 54
-                        width: parent.width-24
-                        height: parent.height-66
-                        color: root.surface
-                        radius: 14
-                        Text {
-                            anchors.centerIn: parent
-                            visible: !image.hasContent
-                            text: tile.client.class
-                            font.pixelSize: 50
-                            color: root.accent
-                        }
-                        Preview {
-                            id: image
-                            // Use the camera destination, not every intermediate animation frame.
-                            readonly property real screenX: root.panX + tile.x * root.zoom
-                            readonly property real screenY: root.panY + tile.y * root.zoom
-                            readonly property bool inView: tile.included &&
-                                screenX < root.width && screenY < root.height &&
-                                screenX + tile.width * root.zoom > 0 &&
-                                screenY + tile.height * root.zoom > 0
-                            captureScale: inView ? root.zoom : 0
-                            anchors.centerIn: parent
-                            property real ratio: implicitHeight ? implicitWidth/implicitHeight : tile.aspect
-                            width: Math.min(parent.width, parent.height * ratio)
-                            height: width/ratio
-                            captureSource: demo ? "" : tile.client.address
-                            live: !root.host.remote && inView && pointer.containsMouse && world.scale > 0.65 && !pointer.pressed
-                        }
+                        id: outline
+                        objectName: "outline-" + tile.index
+                        anchors.centerIn: parent
+                        width: image.hasContent ? image.width : tile.width
+                        height: image.hasContent ? image.height : tile.height
+                        radius: Math.min(22, width/2, height/2)
+                        color: "transparent"
+                        border.pixelAligned: false
+                        border.width: Math.min(5, (root.selected === tile.index ? 2 : 1.25) / world.scale)
+                        border.color: root.selected === tile.index ? root.host.accent
+                            : Qt.alpha(root.ink, pointer.containsMouse ? 0.62 : 0.24)
+                        Behavior on border.color { ColorAnimation { duration: 125 } }
                     }
                     MouseArea {
                         id: pointer
@@ -317,7 +314,7 @@ Item {
                             if (target) {
                                 Qt.callLater(root.host.moveWindow, tile.client, target.modelData)
                                 root.cancelDrag()
-                            } else if (point.y < 115 || point.y > root.height-85 ||
+                            } else if (point.y < 115 || point.y > root.height ||
                                        point.x < 0 || point.x > root.width) {
                                 root.cancelDrag()
                             } else {
@@ -329,11 +326,8 @@ Item {
                         onClicked: mouse => {
                             if (tracking) return
                             if (mouse.button !== Qt.LeftButton) root.host.enlarged = tile.client
-                            else if ((mouse.modifiers & Qt.ShiftModifier)) root.host.act("group",tile.client)
-                        }
-                        onDoubleClicked: mouse => {
-                            if (mouse.button === Qt.LeftButton && mouse.modifiers === Qt.NoModifier && !tracking)
-                                root.host.act("pick", tile.client)
+                            else if ((mouse.modifiers & Qt.ShiftModifier)) root.host.moveGroup(tile.client)
+                            else if (mouse.modifiers === Qt.NoModifier) root.host.openWindow(tile.client)
                         }
                     }
                 }
@@ -344,45 +338,6 @@ Item {
             visible: !root.matching.length
             text: "Нет открытых окон"
             color: root.muted
-        }
-        Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 12
-            radius: 12
-            color: root.host.barColor
-            border.color: Qt.alpha(root.ink, 0.09)
-            width: controls.width+12
-            height: controls.height+8
-            scale: Math.min(1, (root.width-24)/width)
-            transformOrigin: Item.Bottom
-            Row {
-                id: controls
-                anchors.centerIn: parent
-                spacing: 4
-                Tool { text: "Все окна"; onClicked: root.fit() }
-                Tool { text: "Упорядочить"; onClicked: root.arrange() }
-                Tool { text: "Открыть   ↵"; highlighted: true; enabled: root.matching.length>0; onClicked: root.activate() }
-                Tool { text: "✕"; onClicked: Qt.quit() }
-            }
-        }
-    }
-    component Tool: Button {
-        id: tool
-        focusPolicy: Qt.NoFocus
-        horizontalPadding: 12
-        verticalPadding: 6
-        background: Rectangle {
-            radius: height/2
-            Behavior on color { ColorAnimation { duration: 130 } }
-            color: tool.highlighted ? root.accent : tool.hovered ? Qt.alpha(root.ink,0.12) : "transparent"
-        }
-        contentItem: Text {
-            text: tool.text
-            Behavior on color { ColorAnimation { duration: 130 } }
-            color: tool.highlighted ? (theme.on_primary || "#221a31") : root.ink
-            font.pixelSize: 15
-            horizontalAlignment: Text.AlignHCenter
         }
     }
 }

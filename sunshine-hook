@@ -1,7 +1,28 @@
-#!/bin/sh
-# Runs inside the Sunshine Flatpak. Only the paired Mac may request a display.
-[ "${SUNSHINE_CLIENT_NAME:-}" = mac ] || exit 0
+#!/bin/bash
+# Called inside Sunshine Flatpak. Keep the Desktop app alive only while streaming.
+set -eu
 case "$1" in
-  start|end) exec flatpak-spawn --host "$HOME/.local/bin/noctalia-overview" "--mac-$1" ;;
+  session)
+    # A resumed Desktop skips prep-cmd, even when the client has changed.
+    # Start at EOF; the first connection may already have been logged.
+    log="${XDG_CONFIG_HOME:-$HOME/.config}/sunshine/sunshine.log"
+    [[ -r $log ]] || exit 1
+    count=0
+    while IFS= read -r line; do
+      case "$line" in
+        *"Info: CLIENT CONNECTED") count=$((count + 1)) ;;
+        *"Info: CLIENT DISCONNECTED")
+          count=$((count - 1))
+          if (( count <= 0 )); then exit 0; fi ;;
+      esac
+    done < <(tail --pid="$$" -n 0 -F "$log")
+    exit 1 ;;
+  start|end)
+    case "${SUNSHINE_CLIENT_NAME:-}:$1" in
+      mac:*) action="--mac-$1" ;;
+      phone:start) action=--phone-start ;;
+      *) exit 0 ;;
+    esac
+    exec flatpak-spawn --host "$HOME/.local/bin/noctalia-overview" "$action" ;;
   *) exit 2 ;;
 esac

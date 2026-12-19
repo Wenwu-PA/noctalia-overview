@@ -5,6 +5,7 @@ int selfTest() {
   journal = directory.filePath("journal");
   static bool attached = true;
   static int current = 8;
+  static int activeDesk = 8;
   static bool focusMac = false;
   static int focusCalls = 0;
   static int pid = 123;
@@ -13,7 +14,7 @@ int selfTest() {
       QJsonArray rows{QJsonObject{{"name", "HDMI-A-1"},
                                   {"id", 0},
                                   {"focused", !focusMac},
-                                  {"activeWorkspace", QJsonObject{{"id", 8}}}}};
+                                  {"activeWorkspace", QJsonObject{{"id", activeDesk}}}}};
       if (attached)
         rows.append(QJsonObject{{"name", screenName},
                                 {"id", 2},
@@ -30,7 +31,7 @@ int selfTest() {
     if (cmd == "j/clients") {
       QJsonObject client{{"address", "0xabc"},
                          {"pid", pid},
-                         {"monitor", current == 8 ? 0 : 2},
+                         {"monitor", current == 11 ? 2 : 0},
                          {"mapped", true},
                          {"initialClass", "test"},
                          {"workspace", QJsonObject{{"id", current}}}};
@@ -52,6 +53,20 @@ int selfTest() {
     }
     return "bad command";
   };
+  Controller controller("HDMI-A-1");
+  current = 7;
+  for (int active : {8, 0}) {
+    activeDesk = active;
+    const auto before = focusCalls;
+    if (!controller.act("pick", "0xabc", {}, pid).isEmpty() ||
+        current != 7 || focusCalls != before + 1 || QFile::exists(journal))
+      return 25;
+  }
+  if (controller.act("pick", "0xabc", {}, pid + 1).isEmpty() ||
+      focusCalls != 2)
+    return 26;
+  activeDesk = 8;
+  focusCalls = 0;
   current = 11;
   if (Desktop().output != "HDMI-A-1")
     return 20;
@@ -133,6 +148,9 @@ int selfTest() {
   sessionPath = directory.filePath("session");
   modePath = directory.filePath("mode");
   writeText(sessionPath, "reconnected");
+  macCommand("expire", "ending:stream");
+  if (Desktop().output != "HDMI-A-1" || readText(sessionPath) != "reconnected")
+    return 33;
   macCommand("expire", "old-session");
   if (readText(sessionPath) != "reconnected")
     return 6;
@@ -140,7 +158,32 @@ int selfTest() {
   macCommand("expire", "reconnected");
   if (QFileInfo::exists(sessionPath))
     return 7;
-  writeText(modePath, "off");
+  auto display = [](bool enabled) { attached = enabled; };
+  macCommand("on", {}, display);
+  macCommand("auto", {}, display);
+  if (attached || monitorMode() != "auto")
+    return 27;
+  macCommand("on", {}, display);
+  writeText(sessionPath, "stream");
+  macCommand("auto", {}, display);
+  if (!attached || readText(sessionPath) != "stream")
+    return 28;
+  macCommand("expire", "stream", display);
+  if (attached || QFile::exists(sessionPath))
+    return 29;
+  macCommand("on", {}, display);
+  writeText(sessionPath, "previous-mac");
+  macCommand("phone", {}, display);
+  if (!attached)
+    return 31;
+  macCommand("auto", {}, display);
+  macCommand("phone", {}, display);
+  if (attached || QFile::exists(sessionPath))
+    return 32;
+  writeText(sessionPath, "stale");
+  macCommand("off", {}, display);
+  if (QFile::exists(sessionPath))
+    return 30;
   macCommand("start");
   return QFileInfo::exists(sessionPath) ? 8 : 0;
 }

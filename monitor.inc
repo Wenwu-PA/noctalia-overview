@@ -64,34 +64,53 @@ void setMacDisplay(bool enable) {
   }
   throw QString("HEADLESS-MAC не готов");
 }
-void macCommand(QString action, QString token = {}) {
+void macCommand(QString action, QString token = {},
+                void (*display)(bool) = setMacDisplay) {
   QLockFile lock(sessionPath + ".lock");
   if (!lock.tryLock(5000))
     throw QString("Экран занят");
   if (action == "on" || action == "off" || action == "auto") {
-    if (action != "auto")
-      setMacDisplay(action == "on");
+    // A manually enabled output has no Sunshine end event to retire it.
+    // Keep an active session (including its reconnect grace period) intact.
+    if (action == "on")
+      display(true);
+    else if (action == "off" || readText(sessionPath).isEmpty()) {
+      display(false);
+      QFile::remove(sessionPath);
+    }
     writeText(modePath, action);
+    return;
+  }
+  if (action == "phone") {
+    // The phone may arrive during the previous Mac's reconnect grace period.
+    if (monitorMode() == "auto" && !readText(sessionPath).isEmpty()) {
+      display(false);
+      QFile::remove(sessionPath);
+    }
     return;
   }
   if (action == "start") {
     if (monitorMode() == "off")
       return;
-    setMacDisplay(true);
+    display(true);
     writeText(sessionPath, QUuid::createUuid().toString());
     if (!QProcess::startDetached(QCoreApplication::applicationFilePath(),
                                  {"--watch"}))
       throw QString("Не удалось запустить наблюдение");
   } else if (action == "end") {
     auto current = readText(sessionPath);
-    if (!current.isEmpty() &&
-        !QProcess::startDetached(QCoreApplication::applicationFilePath(),
-                                 {"--expire", current}))
+    if (current.isEmpty() || current.startsWith("ending:"))
+      return;
+    const auto ending = "ending:" + current;
+    if (!QProcess::startDetached(QCoreApplication::applicationFilePath(),
+                                 {"--expire", ending}))
       throw QString("Не удалось запланировать отключение");
+    // Release the shortcut immediately, before the 30-second removal timer.
+    writeText(sessionPath, ending);
   } else if (action == "expire" && !token.isEmpty() &&
              readText(sessionPath) == token) {
     if (monitorMode() == "auto")
-      setMacDisplay(false);
+      display(false);
     QFile::remove(sessionPath);
   }
 }

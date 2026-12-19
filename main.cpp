@@ -9,6 +9,7 @@
 #include <QImageReader>
 #include <QLocalSocket>
 #include <QPainter>
+#include <QPainterPath>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickImageProvider>
@@ -146,6 +147,29 @@ void transfer(QString action, QString address = {}, QString destination = {},
   if (!lock.tryLock(500))
     throw QString("Перенос уже выполняется");
   Desktop desk;
+  if ((action == "pick" || action == "group" || action == "monitor") &&
+      address.isEmpty())
+    throw QString("Окно больше недоступно");
+  QString group;
+  if (!address.isEmpty()) {
+    for (QJsonValue c : desk.clients) {
+      if (!c["mapped"].toBool() || c["address"] != address ||
+          c["pid"].toInt() != pid)
+        continue;
+      group = workspace(c["workspace"].toObject());
+      // Focusing a window on this output reveals its own workspace.
+      // No target workspace or move journal is needed for this operation.
+      if (action == "pick" && !destination.isEmpty() &&
+          desk.names.value(c["monitor"].toInt(-1)) == destination) {
+        dispatch("hl.dsp.focus({ window = " + quote("address:" + address) +
+                 " })");
+        return;
+      }
+      break;
+    }
+    if (group.isEmpty())
+      throw QString("Окно уже закрыто");
+  }
   QString targetMonitor;
   if (action == "drop") {
     for (QJsonValue w : query("workspaces"))
@@ -171,8 +195,11 @@ void transfer(QString action, QString address = {}, QString destination = {},
       action == "group") {
     targetMonitor = destination;
     destination = desk.active.value(targetMonitor).toString();
-    if (destination.isEmpty() || (action != "all" && address.isEmpty()))
-      throw QString("Экран отключён или рабочий стол недоступен");
+    if (destination.isEmpty()) {
+      if (!desk.names.values().contains(targetMonitor))
+        throw QString("Экран %1 отключён").arg(targetMonitor);
+      throw QString("На экране %1 нет активного рабочего стола").arg(targetMonitor);
+    }
     if (action == "monitor")
       action = "drop";
   }
@@ -183,13 +210,6 @@ void transfer(QString action, QString address = {}, QString destination = {},
     restore = true;
   }
   auto records = load(journal);
-  QString group;
-  for (QJsonValue c : desk.clients)
-    if (c["mapped"].toBool() && c["address"] == address &&
-        c["pid"].toInt() == pid)
-      group = workspace(c["workspace"].toObject());
-  if (!address.isEmpty() && group.isEmpty())
-    throw QString("Окно уже закрыто");
   for (auto item : desk.clients) {
     auto c = item.toObject();
     auto key = c["address"].toString();
@@ -268,13 +288,19 @@ void transfer(QString action, QString address = {}, QString destination = {},
 // resolution so neither animation nor pointer movement needs a blur pass.
 class Wallpaper : public QQuickImageProvider {
   QString path;
+  QMutex mutex;
 
 public:
-  explicit Wallpaper(QString file)
-      : QQuickImageProvider(Image), path(std::move(file)) {}
+  Wallpaper() : QQuickImageProvider(Image) {}
+  void setPath(const QString &file) {
+    QMutexLocker lock(&mutex);
+    path = file;
+  }
   QImage requestImage(const QString &id, QSize *size,
                       const QSize &requested) override {
+    QMutexLocker lock(&mutex);
     QImageReader reader(path);
+    lock.unlock();
     auto target = reader.size();
     if (target.isEmpty())
       return {};
@@ -330,7 +356,10 @@ public:
 
 class Controller : public QObject {
   Q_OBJECT
+  const QString overviewOutput;
+
 public:
+  explicit Controller(const QString &output) : overviewOutput(output) {}
   Q_SIGNAL void desktopChanged();
   void listen() {
     auto socket = new QLocalSocket(this);
@@ -366,18 +395,14 @@ public:
     try {
       Desktop d;
       return {{"cards", d.windows().toVariantList()},
-              {"active", d.active.toVariantMap()},
-              {"mode", monitorMode()}};
+              {"active", d.active.toVariantMap()}};
     } catch (QString error) {
       return {{"error", error}};
     }
   }
   Q_INVOKABLE QString act(QString action, QString addr, QString dest, int pid) {
     try {
-      if (action == "display")
-        macCommand(dest);
-      else
-        transfer(action, addr, dest, pid);
+      transfer(action, addr, action == "pick" ? overviewOutput : dest, pid);
       return {};
     } catch (QString error) {
       return error.isEmpty() ? "Ошибка Hyprland" : error;
@@ -464,6 +489,10 @@ int main(int argc, char **argv) {
     if (argc > 1 && option != "--canvas" && !demo) {
       QCoreApplication app(argc, argv);
       QString mode = argv[1];
+      if (mode == "--phone-start") {
+        macCommand("phone");
+        return 0;
+      }
       if (mode == "--mac-start" || mode == "--mac-end") {
         macCommand(mode.mid(6));
         return 0;
@@ -483,8 +512,8 @@ int main(int argc, char **argv) {
       }
       if (mode == "--check") {
         Desktop d;
-        qInfo() << d.output << d.active.value(d.output).toString()
-                << d.clients.size();
+        qInfo() << "overview" << d.output
+                << "windows" << d.clients.size();
         return 0;
       }
       fprintf(stderr, "Usage: noctalia-overview [--demo|--check|--test|--restore|--mac-start|--mac-end]\n");
@@ -493,6 +522,13 @@ int main(int argc, char **argv) {
 #ifdef OVERVIEW_UI_TEST
     if (!demo)
       return 2;
+    QTemporaryDir testConfig;
+    if (!testConfig.isValid() ||
+        !QDir(testConfig.path()).mkdir("material-widgets-companion"))
+      return 1;
+    qputenv("XDG_CONFIG_HOME", testConfig.path().toUtf8());
+    qputenv("XDG_STATE_HOME", testConfig.path().toUtf8());
+    QDir(testConfig.path()).mkdir("noctalia");
 #endif
     QGuiApplication app(argc, argv);
     if (QIcon::themeName().isEmpty())
@@ -503,11 +539,10 @@ int main(int argc, char **argv) {
     QJsonObject active;
     QString output;
     std::unique_ptr<QLockFile> viewLock;
-    bool remote = true;
     bool fullscreen = false;
     if (demo) {
       output = "DP-1";
-      active = {{"HDMI-A-1", "8"}, {"DP-1", "2"}, {"HEADLESS-MAC", "11"}};
+      active = {{"HDMI-A-1", "8"}, {"DP-1", "2"}, {"DP-2", "11"}};
       const QStringList apps{"firefox", "org.kde.dolphin", "kitty",  "code",
                              "steam",   "telegram",        "discord"};
       for (int i = 1; i <= 11; i++) {
@@ -515,7 +550,7 @@ int main(int argc, char **argv) {
                                  {"class", apps[(i - 1) % apps.size()]},
                                  {"monitorName", i < 8    ? "DP-1"
                                                  : i < 11 ? "HDMI-A-1"
-                                                          : "HEADLESS-MAC"},
+                                                          : "DP-2"},
                                  {"ws", QString::number(i)},
                                  {"pid", i},
                                  {"address", "0x0"}});
@@ -541,16 +576,12 @@ int main(int argc, char **argv) {
                 d.active.value(output).toString() &&
             client["fullscreen"].toInt() >= 2)
           fullscreen = true;
-      remote = d.remoteId >= 0;
-      if (remote &&
-          !QProcess::startDetached(app.applicationFilePath(), {"--watch"}))
-        return 1;
       cards = d.windows();
       active = d.active;
       initCapture();
     }
     qmlRegisterType<ScreencopyView>("Native", 1, 0, "Preview");
-    Controller controller;
+    Controller controller(output);
     QQuickView view;
     view.engine()->addImageProvider("apps", new AppIcons);
     QObject::connect(view.engine(), &QQmlEngine::quit, &app,
@@ -566,6 +597,7 @@ int main(int argc, char **argv) {
       view.resize(screen->size());
       using Layer = LayerShellQt::Window;
       auto layer = Layer::get(&view);
+      layer->setScreen(screen);
       layer->setScope("noctalia-overview");
       // Film Grain owns a click-through overlay. Top keeps it above our
       // surface. A fullscreen client can cover the top layer, so use overlay
@@ -582,48 +614,108 @@ int main(int argc, char **argv) {
     } else
       view.resize(2560, 1664);
     auto ctx = view.rootContext();
-    QFile settings(qEnvironmentVariable("XDG_STATE_HOME",
-                                        QDir::homePath() + "/.local/state") +
-                   "/noctalia/settings.toml");
-    // Noctalia stores the default and output overrides in an inline TOML table.
+    const auto stateDir = qEnvironmentVariable(
+        "XDG_STATE_HOME", QDir::homePath() + "/.local/state") + "/noctalia";
+    const auto settingsPath = stateDir + "/settings.toml";
+    auto background = new Wallpaper;
+    view.engine()->addImageProvider("wallpaper", background);
+    ctx->setContextProperty("wallpaperUrl", QString());
+    QFileSystemWatcher wallpaperWatcher;
+    QTimer wallpaperTimer;
+    wallpaperTimer.setSingleShot(true);
+    wallpaperTimer.setInterval(100);
     QString wallpaper;
-    if (settings.open(QFile::ReadOnly)) {
+    int revision = 0;
+    bool imageChanged = false;
+    auto readWallpaper = [&] {
+      if (!wallpaperWatcher.directories().contains(stateDir))
+        wallpaperWatcher.addPath(stateDir);
+      QFile settings(settingsPath);
+      if (!settings.open(QFile::ReadOnly))
+        return;
+      if (!wallpaperWatcher.files().contains(settingsPath))
+        wallpaperWatcher.addPath(settingsPath);
+      QString next;
       while (!settings.atEnd()) {
         auto line = QString::fromUtf8(settings.readLine());
         if (!line.startsWith("wallpaper ="))
           continue;
         QRegularExpression paths(
-            R"rx(([\w-]+)\s*=\s*\{\s*path\s*=\s*"([^"]+)")rx");
+            R"rx("?([\w.-]+)"?\s*=\s*\{\s*path\s*=\s*"([^"]+)")rx");
         auto matches = paths.globalMatch(line);
         while (matches.hasNext()) {
           auto match = matches.next();
-          if (match.captured(1) == "default" || match.captured(1) == output) {
-            if (QFileInfo::exists(match.captured(2)))
-              wallpaper = match.captured(2);
-            if (match.captured(1) == output)
+          const auto name = match.captured(1);
+          if ((name == "default" || name == output) &&
+              QFileInfo::exists(match.captured(2))) {
+            next = match.captured(2);
+            if (name == output)
               break;
           }
         }
+        break;
       }
-    }
-    view.engine()->addImageProvider("wallpaper", new Wallpaper(wallpaper));
-    ctx->setContextProperty(
-        "wallpaperUrl",
-        wallpaper.isEmpty() ? QString() : QString("image://wallpaper/blur"));
+      if (next.isEmpty() || (next == wallpaper && !imageChanged))
+        return;
+      if (wallpaperWatcher.files().contains(wallpaper))
+        wallpaperWatcher.removePath(wallpaper);
+      wallpaper = next;
+      imageChanged = false;
+      wallpaperWatcher.addPath(wallpaper);
+      background->setPath(wallpaper);
+      ctx->setContextProperty("wallpaperUrl",
+                              QString("image://wallpaper/%1").arg(++revision));
+    };
+    QObject::connect(&wallpaperTimer, &QTimer::timeout, &view, readWallpaper);
+    QObject::connect(&wallpaperWatcher, &QFileSystemWatcher::fileChanged,
+                     &view, [&](const QString &file) {
+                       imageChanged |= file == wallpaper;
+                       wallpaperTimer.start();
+                     });
+    QObject::connect(&wallpaperWatcher, &QFileSystemWatcher::directoryChanged,
+                     &view, [&] { wallpaperTimer.start(); });
+    readWallpaper();
     ctx->setContextProperty("backend", &controller);
     ctx->setContextProperty("demo", demo);
-    ctx->setContextProperty("remoteOutput", screenName);
     ctx->setContextProperty("currentOutput", output);
     if (!demo)
       controller.listen();
-    ctx->setContextProperty("displayMode", monitorMode());
     ctx->setContextProperty("initialCards", cards.toVariantList());
     ctx->setContextProperty("initialActive", active.toVariantMap());
-    ctx->setContextProperty(
-        "theme",
-        load(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
-             "/material-widgets-companion/noctalia-palette.json")
-            .toVariantMap());
+    const auto paletteDir =
+        QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
+        "/material-widgets-companion";
+    const auto paletteFile = paletteDir + "/noctalia-palette.json";
+    QFileSystemWatcher paletteWatcher;
+    QTimer paletteTimer;
+    paletteTimer.setSingleShot(true);
+    paletteTimer.setInterval(45);
+    QVariantMap palette;
+    auto readPalette = [&] {
+      if (!paletteWatcher.directories().contains(paletteDir))
+        paletteWatcher.addPath(paletteDir);
+      if (!paletteWatcher.files().contains(paletteFile))
+        paletteWatcher.addPath(paletteFile);
+      auto next = load(paletteFile).toVariantMap();
+      for (auto it = next.begin(); it != next.end();) {
+        if (!QColor::isValidColorName(it.value().toString()))
+          it = next.erase(it);
+        else
+          ++it;
+      }
+      if (next.isEmpty() || next == palette)
+        return;
+      palette = next;
+      ctx->setContextProperty("theme", palette);
+    };
+    ctx->setContextProperty("theme", palette);
+    readPalette();
+    QObject::connect(&paletteTimer, &QTimer::timeout, &view, readPalette);
+    auto schedulePalette = [&] { paletteTimer.start(); };
+    QObject::connect(&paletteWatcher, &QFileSystemWatcher::fileChanged,
+                     &view, schedulePalette);
+    QObject::connect(&paletteWatcher, &QFileSystemWatcher::directoryChanged,
+                     &view, schedulePalette);
     view.setColor(Qt::transparent);
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.setSource(QUrl("qrc:/Overview.qml"));

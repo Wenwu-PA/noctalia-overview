@@ -17,6 +17,37 @@ QTimer::singleShot(400, [&] {
   };
   auto tile = find(find, root, "tile-0");
   auto world = find(find, root, "world");
+  if (find(find, root, "location-0"))
+    qFatal("unexpected preview header");
+  if (find(find, root, "collect") || find(find, root, "restore") ||
+      !find(find, root, "outline-0"))
+    qFatal("unexpected canvas controls");
+  for (const auto color : {"#123456", "#abcdef"}) {
+    QSaveFile themeFile(paletteFile);
+    if (!themeFile.open(QFile::WriteOnly))
+      qFatal("palette test setup failed");
+    themeFile.write(QJsonDocument(QJsonObject{{"primary", color}}).toJson());
+    if (!themeFile.commit())
+      qFatal("palette test write failed");
+    QTest::qWait(160);
+    if (root->property("accent").value<QColor>() != QColor(color))
+      qFatal("live palette change failed");
+  }
+  for (const auto name : {"first.png", "next.png"}) {
+    const auto path = testConfig.filePath(name);
+    QImage sample(64, 64, QImage::Format_RGB32);
+    sample.fill(Qt::blue);
+    QSaveFile settings(settingsPath);
+    if (!sample.save(path) || !settings.open(QFile::WriteOnly))
+      qFatal("wallpaper test setup failed");
+    settings.write(QString("wallpaper = { default = { path = \"%1\" } }\n")
+                       .arg(path).toUtf8());
+    if (!settings.commit())
+      qFatal("wallpaper test write failed");
+    QTest::qWait(250);
+    if (wallpaper != path)
+      qFatal("wallpaper update failed");
+  }
   auto drag = [&](QPoint start) {
     QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, start);
     for (int i = 1; i < 6; ++i)
@@ -47,9 +78,9 @@ QTimer::singleShot(400, [&] {
     QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, point(name));
     QTest::qWait(320);
   };
-  auto sendToMac = [&](bool cancel) {
+  auto sendToSecondOutput = [&](bool cancel) {
     auto origin = point("tile-0");
-    auto target = point("monitor-HEADLESS-MAC");
+    auto target = point("monitor-DP-2");
     QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, origin);
     QTest::mouseMove(&view, (origin + target) / 2, 30);
     QTest::qWait(50);
@@ -67,21 +98,20 @@ QTimer::singleShot(400, [&] {
     if ((point("tile-0") - origin).manhattanLength() > 2)
       qFatal("position lost");
   };
-  sendToMac(true);
+  sendToSecondOutput(true);
   if (!root->property("notice").toString().isEmpty())
     qFatal("cancel failed");
-  sendToMac(false);
-  if (!root->property("notice").toString().contains("Виртуальный"))
+  sendToSecondOutput(false);
+  if (find(find, root, "move-feedback")->isVisible() ||
+      tile->property("client").toMap().value("monitorName") != "DP-2")
     qFatal("move failed");
-  click("monitor-HEADLESS-MAC");
+  click("monitor-DP-2");
   if (!tile->isVisible() || find(find, root, "tile-4")->isVisible())
     qFatal("filter failed");
-  click("collect");
-  if (!find(find, root, "tile-4")->isVisible())
-    qFatal("collect failed");
-  click("restore");
+  QTest::keyClick(&view, Qt::Key_Z, Qt::ControlModifier);
+  QTest::qWait(250);
   if (tile->isVisible())
-    qFatal("restore failed");
+    qFatal("undo on filtered screen failed");
   click("all-outputs");
   auto saved = point("tile-0");
   QTest::mouseClick(&view, Qt::MiddleButton, Qt::NoModifier, saved);
@@ -90,8 +120,7 @@ QTimer::singleShot(400, [&] {
   QTest::qWait(220);
   QTest::mouseClick(&view, Qt::RightButton, Qt::NoModifier, point("tile-0"));
   QTest::qWait(200);
-  if (root->property("menuOpen").toBool() ||
-      root->property("enlarged").isNull())
+  if (root->property("enlarged").isNull())
     qFatal("preview failed");
   QTest::keyClick(&view, Qt::Key_Escape);
   QTest::qWait(250);
@@ -105,12 +134,19 @@ QTimer::singleShot(400, [&] {
     qFatal("workspace selector unexpectedly present");
   QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, monitor);
   QTest::qWait(220);
-  if (!root->property("notice").toString().endsWith("8"))
+  if (find(find, root, "move-feedback")->isVisible() ||
+      tile->property("client").toMap().value("ws") != "8")
     qFatal("active workspace move failed");
-  click("undo-move");
+  QTest::keyClick(&view, Qt::Key_Z, Qt::ControlModifier);
+  QTest::qWait(220);
   click("monitor-DP-1");
   if (!find(find, root, "tile-0")->isVisible())
     qFatal("undo failed");
+  if (!root->property("opened").toBool())
+    qFatal("drag opened a window");
+  QTest::mouseClick(&view, Qt::LeftButton, Qt::NoModifier, point("tile-0"));
+  if (root->property("opened").toBool())
+    qFatal("single click did not open window");
   fprintf(stderr, "canvas gestures OK\n");
   app.exit(0);
 });

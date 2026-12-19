@@ -29,6 +29,20 @@ class ScreencopyView : public QQuickItem {
             picture = picture.copy();
         if (inverted)
             picture.flip(Qt::Vertical);
+        // Mask only when receiving a frame, never while panning or zooming.
+        if (width() > 0 && height() > 0 && !picture.isNull()) {
+            if (!picture.hasAlphaChannel())
+                picture.convertTo(QImage::Format_ARGB32_Premultiplied);
+            const qreal radius = qMin(22.0, qMin(width(), height()) / 2);
+            QPainter painter(&picture);
+            painter.scale(picture.width() / width(), picture.height() / height());
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setCompositionMode(QPainter::CompositionMode_Clear);
+            QPainterPath corners;
+            corners.addRect(boundingRect());
+            corners.addRoundedRect(boundingRect(), radius, radius);
+            painter.fillPath(corners, Qt::black);
+        }
         textureDirty = true;
         update();
         emit contentChanged();
